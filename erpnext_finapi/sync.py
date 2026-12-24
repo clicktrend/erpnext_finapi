@@ -264,18 +264,24 @@ def _sort_out(fetched: dict, bank_accounts: set, counts: Counter) -> tuple[dict,
 	was cancelled or deleted since answers for nothing any more, so its transaction is looked at again,
 	whether finAPI delivers it again or not.
 	"""
-	records = {
-		record.transaction_id: record
-		for record in _match_records({"bank_account": ["in", sorted(bank_accounts)]})
-	}
-	missing = [key for key in fetched if key not in records]
-	if missing:
-		records.update({r.transaction_id: r for r in _match_records({"transaction_id": ["in", missing]})})
+	# Only the records this run needs: there is one for every transaction ever recognised.
+	records = {r.transaction_id: r for r in _match_records({"transaction_id": ["in", list(fetched)]})}
+	orphaned = frappe.db.sql(
+		"""
+		select m.`name` from `tabfinAPI Transaction Match` m
+		left join `tabBank Transaction` t on t.`name` = m.`bank_transaction`
+		where m.`bank_account` in %(accounts)s and (t.`name` is null or t.`docstatus` = 2)
+		""",
+		{"accounts": sorted(bank_accounts)},
+		pluck=True,
+	)
 
 	items = dict(fetched)
-	for key, record in records.items():
-		if key not in items and record.bank_account in bank_accounts and not _live(record.bank_transaction):
-			items[key] = (frappe.parse_json(record.payload), record.bank_account)
+	for name in orphaned:
+		record = frappe.get_doc(MATCH, name)
+		records[record.transaction_id] = record
+		if record.transaction_id not in items:
+			items[record.transaction_id] = (frappe.parse_json(record.payload), record.bank_account)
 
 	todo = {}
 	for key, (transaction, bank_account) in items.items():
@@ -294,6 +300,8 @@ def _sort_out(fetched: dict, bank_accounts: set, counts: Counter) -> tuple[dict,
 
 
 def _match_records(filters: dict) -> list:
+	if not filters["transaction_id"][1]:
+		return []
 	return [frappe.get_doc(MATCH, name) for name in frappe.get_all(MATCH, filters, pluck="name")]
 
 
@@ -308,13 +316,6 @@ def _rows(bank_account: str, incoming: list, fetched: dict) -> list[matching.Ent
 	days = [day for entry in incoming for day in (entry.date, entry.value_date) if day]
 	if not days:
 		return []
-	taken = set(
-		frappe.get_all(
-			MATCH,
-			{"bank_account": bank_account, "status": ["in", ["Open", "Known", "Same"]]},
-			pluck="bank_transaction",
-		)
-	)
 	rows = frappe.get_all(
 		"Bank Transaction",
 		filters={
@@ -339,6 +340,18 @@ def _rows(bank_account: str, incoming: list, fetched: dict) -> list[matching.Ent
 		],
 		order_by="date asc, name asc",
 	)
+	taken = set()
+	if rows:
+		taken = set(
+			frappe.get_all(
+				MATCH,
+				{
+					"bank_transaction": ["in", [r.name for r in rows]],
+					"status": ["in", ["Open", "Known", "Same"]],
+				},
+				pluck="bank_transaction",
+			)
+		)
 	return [
 		matching.Entry(
 			key=row.name,

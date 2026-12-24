@@ -48,7 +48,8 @@
    "label": "Bank Transaction",
    "read_only": 1,
    "options": "Bank Transaction",
-   "in_list_view": 1
+   "in_list_view": 1,
+   "search_index": 1
   },
   {
    "fieldname": "column_break_a",
@@ -60,7 +61,8 @@
    "label": "Bank Account",
    "read_only": 1,
    "options": "Bank Account",
-   "in_standard_filter": 1
+   "in_standard_filter": 1,
+   "search_index": 1
   },
   {
    "fieldname": "bank_connection",
