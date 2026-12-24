@@ -61,6 +61,15 @@ class TestSure(unittest.TestCase):
 		self.assertEqual(states([fetched()], [existing])[0][0], KNOWN)
 		self.assertEqual(states([fetched(party="Müller")], [row(party="MUELLER")])[0][0], KNOWN)
 
+	def test_purpose_as_one_line_of_a_longer_description(self):
+		"""Some sources put name, purpose and booking type on lines of their own."""
+		text = "Sample Supplier Ltd\nInvoice RE-2026-0042 customer 4711\nTransfer"
+		self.assertEqual(states([fetched()], [row(purpose=text)])[0][0], KNOWN)
+
+	def test_only_a_whole_line_counts(self):
+		text = "Sample Supplier Ltd\nInvoice RE-2026-0042 customer 47112\nTransfer"
+		self.assertEqual(states([fetched()], [row(purpose=text)])[0][0], UNCLEAR)
+
 	def test_long_purpose_with_a_number_needs_no_party(self):
 		self.assertEqual(states([fetched()], [row(party="", iban="")])[0][0], KNOWN)
 
