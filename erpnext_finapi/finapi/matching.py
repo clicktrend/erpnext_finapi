@@ -81,6 +81,14 @@ def _compare(a: str, b: str) -> str:
 	return SIMILAR if len(shorter) >= 6 and shorter in longer else DIFFER
 
 
+def _purpose(purpose: str, description: str) -> str:
+	"""Like :func:`_compare`, but the purpose may be one whole line of the description."""
+	wanted = normalise(purpose)
+	if wanted and any(normalise(line) == wanted for line in (description or "").splitlines()):
+		return EQUAL
+	return _compare(purpose, description)
+
+
 def _reference(text: str) -> str:
 	return "" if normalise(text) in NO_REFERENCE else text
 
@@ -98,7 +106,7 @@ class _Evidence:
 		return cls(
 			iban=DIFFER if iban == SIMILAR else iban,
 			party=_compare(tx.party, row.party),
-			purpose=_compare(tx.purpose, row.purpose),
+			purpose=_purpose(tx.purpose, row.purpose),
 			reference=_compare(_reference(tx.reference), _reference(row.reference)),
 		)
 
