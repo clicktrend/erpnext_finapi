@@ -175,3 +175,13 @@ class TestCollective(unittest.TestCase):
 		parts = [fetched(str(n), "-1", purpose=f"Fee {n}") for n in range(40)]
 		total = row(amount="-40", purpose="Collective", party="", iban="")
 		self.assertEqual({d.state for d in plan(parts, [total])}, {UNCLEAR})
+
+
+class TestVolume(unittest.TestCase):
+	def test_many_equal_amounts_on_one_day(self):
+		incoming = [fetched(str(n), party=f"Member {n}", iban="", purpose="Dues") for n in range(1100)]
+		rows = [row(f"BT-{n:04d}", party="", iban="", purpose="Dues") for n in range(1050)]
+		result = plan(incoming, rows)
+		self.assertEqual(sum(d.state == UNCLEAR for d in result), 1050)
+		self.assertEqual(sum(d.state == NEW for d in result), 50)
+		self.assertEqual(len({d.row for d in result if d.row}), 1050)

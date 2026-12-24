@@ -18,6 +18,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 
 NEW, KNOWN, UNCLEAR = "New", "Known", "Unclear"
 
@@ -61,6 +62,7 @@ class Decision:
 	collective: bool = False
 
 
+@lru_cache(maxsize=4096)
 def normalise(text: str) -> str:
 	"""Banks and formats break lines and spell umlauts as they like."""
 	text = (text or "").casefold()
@@ -176,20 +178,29 @@ def _assign(
 	owner: dict[str, int] = {}
 	taken: dict[int, Entry] = {}
 
-	def place(index, visited) -> bool:
-		for _, row in edges[index]:
-			if row.key in visited:
-				continue
-			visited.add(row.key)
-			if row.key not in owner or place(owner[row.key], visited):
-				owner[row.key] = index
-				taken[index] = row
-				return True
-		return False
+	def place(start) -> None:
+		# Breadth first, not recursive: a day may hold thousands of equal amounts.
+		reached: dict[str, tuple] = {}
+		queue = [start]
+		for index in queue:
+			for _, row in edges[index]:
+				if row.key in reached:
+					continue
+				reached[row.key] = (index, row)
+				if row.key in owner:
+					queue.append(owner[row.key])
+					continue
+				key = row.key
+				while key:
+					index, row = reached[key]
+					previous = taken.get(index)
+					owner[key], taken[index] = index, row
+					key = previous.key if previous else None
+				return
 
-	# Strongest first: a later one only moves an earlier one if that one has another row.
+	# Strongest first: a later one only moves an earlier one if it has no free row left.
 	for index in sorted(open_, key=lambda i: (edges[i][0][0][:-1] if edges[i] else (True,), i)):
-		place(index, set())
+		place(index)
 	return taken
 
 
