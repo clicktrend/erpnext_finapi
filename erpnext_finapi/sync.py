@@ -244,6 +244,11 @@ def _import_transactions(doc, settings, *, client, token: str, counts: Counter) 
 	_stamp_last_integration_date(accounts.values())
 
 
+def forget_bank_transaction(doc, method=None) -> None:
+	"""``on_trash`` of ``Bank Transaction``: what was matched to it is looked at again by the next sync."""
+	frappe.db.set_value(MATCH, {"bank_transaction": doc.name}, "bank_transaction", None)
+
+
 def lock_bank_accounts(bank_accounts) -> None:
 	"""One writer per account: two syncs at once would both see the account without the new rows.
 

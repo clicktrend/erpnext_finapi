@@ -21,8 +21,10 @@ add_to_apps_screen = [
 	}
 ]
 
-# A remembered match must not keep anybody from deleting a cancelled Bank Transaction.
-ignore_links_on_delete = ["finAPI Transaction Match"]
+# Document events
+# ---------------
+# Frappe gives the name of a deleted document to the next one, so no remembered match may keep it.
+doc_events = {"Bank Transaction": {"on_trash": "erpnext_finapi.sync.forget_bank_transaction"}}
 
 # Scheduled tasks
 # ---------------
@@ -55,4 +57,4 @@ after_migrate = "erpnext_finapi.install.after_migrate"
 # would have no Company. No-op on a site that is already set up.
 before_tests = "erpnext_finapi.testing.before_tests"
 
-# Jinja / overrides / doc events are intentionally empty for now.
+# Jinja / overrides are intentionally empty for now.
