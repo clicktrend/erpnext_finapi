@@ -54,6 +54,8 @@ The well-known [ALYF Banking](https://github.com/alyf-de/banking) app is excelle
   - **Direct multi-step** (`510` challenge–response driven by a Desk wizard) — *works*
   - **WebForm 2.0** (finAPI-hosted, PIN/TAN never touches your server) — *planned*
 - 🔄 **Scheduled transaction sync** → native `Bank Transaction` (deduplicated), 4×/day
+- 🪞 **No doubles with other sources** — what a statement file or import already brought in is
+  recognised; doubtful cases wait for your decision
   - **two-stage**: it makes finAPI fetch from your bank first, then reads — a read-only sync
     silently freezes on the snapshot taken at import time
 - 🏦 Maps finAPI accounts to native ERPNext **Bank Account** (by IBAN or by hand)

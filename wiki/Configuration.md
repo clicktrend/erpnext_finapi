@@ -90,7 +90,29 @@ not an error.
 - **Scheduled:** `erpnext_finapi.tasks.sync_all_bank_connections` runs **4×/day** (`0 7,11,15,19`)
   for every connection with *Include in Scheduled Sync*, provided *Enable Scheduled Sync* is on.
 - **Manual:** **Sync Now** on the connection (queued in the background).
-- Each run writes a **finAPI Sync Log** (fetched / created / status / error).
+- Each run writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
+  status / error). *Fetched* is the sum of the other three counts.
+
+### Transactions that are already on the account
+
+A transaction may have reached the Bank Account before the feed fetched it: a statement file, the
+CSV or MT940 import, another app. The sync does not create it again.
+
+- **Recognised for sure** (same account, currency, amount and booking or value date, and the text
+  agrees): nothing is created and nothing on the existing Bank Transaction is changed.
+- **In doubt** (for example a cut purpose, dates a few days apart, only date and amount known, or a
+  collective booking against its single amounts): nothing is created. The transaction waits in
+  **finAPI Transaction Match** with status *Open*, and accountants are notified. Open it and choose
+  **Is the same** or **Is a new one**. Until then it is missing from the reconciliation.
+- **Wrongly recognised?** Records with status *Known* offer **Is a new one**, too.
+- If the Bank Transaction a fetched transaction was matched to is cancelled or deleted, the next
+  sync looks at that transaction again.
+
+Each existing Bank Transaction stands for at most one fetched transaction, so two equal payments of
+one day stay two.
+
+The other direction is not covered: a file imported *after* the feed has run is checked by whatever
+does that import.
 
 > The cadence is a PSD2 constraint: **unattended bank updates are capped at 4 per 24h** per
 > connection. Do not schedule it more often.

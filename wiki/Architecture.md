@@ -42,6 +42,7 @@ erpnext_finapi/
 ├── session.py                   user token per finAPI User (+ Sandbox/Live guard)
 ├── sca.py                       server-side SCA state machine (import & re-consent)
 ├── sync.py                      two-stage sync, dedup, Sync Log, consent watchdog
+├── finapi/matching.py           which fetched transactions are on the account already (Frappe-free)
 ├── tasks.py                     scheduler entry points
 └── erpnext_finapi/doctype/
     ├── finapi_settings/         Single: mandator, clients, hosts, sync window, Test Connection
@@ -110,7 +111,15 @@ prefix because that field is shared with every other bank feed. Records are inse
 submitted**, so they appear in the Bank Reconciliation Tool immediately.
 
 Every sync re-reads a small overlap window on purpose (duplicates cost nothing, gaps are silent) —
-the dedup key is what makes that safe. **No amount filtering happens in the feed**: incoming and
+the dedup key is what makes that safe.
+
+The id only recognises what the feed wrote itself. Transactions from other sources are compared by
+content (`finapi/matching.py`); their `transaction_id` is never touched, because the source needs it
+to recognise its own rows. What the feed decided not to create is remembered in
+`finAPI Transaction Match`, together with the fetched payload, so a later decision does not depend
+on finAPI delivering the transaction again.
+
+**No amount filtering happens in the feed**: incoming and
 outgoing transactions are all imported, because filtering is reconciliation's job.
 
 Accounts are linked to native `Bank Account` records by **IBAN**. We never create Bank Accounts —
