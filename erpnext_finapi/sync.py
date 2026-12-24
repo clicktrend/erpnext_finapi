@@ -21,6 +21,7 @@ that created rows is to hand them to ERPNext's own ``Bank Transaction Rule`` eva
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections import Counter
 from decimal import Decimal
@@ -451,7 +452,10 @@ def create_bank_transaction(transaction: dict, bank_account: str) -> str | None:
 		doc.submit()
 	except Exception:
 		# No draft stays behind: it would pass for imported at the next run.
-		frappe.db.rollback(save_point="finapi_transaction")
+		# After a deadlock the database has dropped the savepoint already; the cause must
+		# reach the log, not the complaint about the savepoint.
+		with contextlib.suppress(Exception):
+			frappe.db.rollback(save_point="finapi_transaction")
 		raise
 	return doc.name
 
