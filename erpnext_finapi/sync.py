@@ -351,6 +351,7 @@ def _rows(bank_account: str, incoming: list, fetched: dict) -> list[matching.Ent
 			frappe.get_all(
 				MATCH,
 				{
+					"bank_account": bank_account,
 					"bank_transaction": ["in", [r.name for r in rows]],
 					"status": ["in", ["Open", "Known", "Same"]],
 				},

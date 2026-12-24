@@ -312,11 +312,17 @@ class TestKnownTransactions(IntegrationTestCase):
 		self.assertCounts(self.fetch(), created=1, known=0, unclear=0)
 		self.assertFalse(self.open_matches())
 
-	def test_known_row_can_still_be_deleted(self):
+	def test_deleted_row_is_forgotten(self):
+		"""Frappe reuses the name of the last deleted document for the next one."""
 		name = self.from_file()
 		self.fetch(self.tx())
 		self.cancel(name)
 		frappe.delete_doc("Bank Transaction", name, ignore_permissions=True)
+		self.assertFalse(frappe.db.exists(MATCH, {"bank_transaction": name}))
+		unrelated = self.from_file(withdrawal=7, description="Unrelated 2026 booking 99")
+		self.assertCounts(self.fetch(), created=1, known=0, unclear=0)
+		self.assertIn(unrelated, [r.name for r in self.rows()])
+		self.assertEqual(len(self.rows()), 2)
 
 	# -- aborts, stock, rights ---------------------------------------------- #
 
