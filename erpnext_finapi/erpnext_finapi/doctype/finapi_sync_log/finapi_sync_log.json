@@ -12,6 +12,8 @@
   "column_break_log",
   "transactions_fetched",
   "transactions_created",
+  "transactions_known",
+  "transactions_unclear",
   "section_error",
   "error_message"
  ],
@@ -57,6 +59,16 @@
    "label": "Bank Transactions Created"
   },
   {
+   "fieldname": "transactions_known",
+   "fieldtype": "Int",
+   "label": "Already Known"
+  },
+  {
+   "fieldname": "transactions_unclear",
+   "fieldtype": "Int",
+   "label": "Waiting for a Decision"
+  },
+  {
    "fieldname": "section_error",
    "fieldtype": "Section Break",
    "label": "Error"
@@ -68,7 +80,7 @@
   }
  ],
  "links": [],
- "modified": "2026-06-23 10:00:00.000000",
+ "modified": "2026-12-24 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI Sync Log",

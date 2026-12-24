@@ -157,7 +157,9 @@ def _rank(tx: Entry, row: Entry, seen: _Evidence) -> tuple:
 	)
 
 
-def _assign(incoming: list[Entry], rows: list[Entry], open_: list[int], used: set, accept) -> dict[int, Entry]:
+def _assign(
+	incoming: list[Entry], rows: list[Entry], open_: list[int], used: set, accept
+) -> dict[int, Entry]:
 	"""As many pairs as possible, one row each (augmenting paths), the best candidate first."""
 	edges = {}
 	for index in open_:
@@ -175,7 +177,7 @@ def _assign(incoming: list[Entry], rows: list[Entry], open_: list[int], used: se
 	taken: dict[int, Entry] = {}
 
 	def place(index, visited) -> bool:
-		for _rank_, row in edges[index]:
+		for _, row in edges[index]:
 			if row.key in visited:
 				continue
 			visited.add(row.key)

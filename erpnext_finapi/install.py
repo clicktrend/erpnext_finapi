@@ -26,6 +26,13 @@ WORKSPACE_SHORTCUTS = [
 	},
 	{"label": "finAPI Users", "link_to": "finAPI User", "type": "DocType", "doc_view": "List"},
 	{"label": "Sync Log", "link_to": "finAPI Sync Log", "type": "DocType", "doc_view": "List"},
+	{
+		"label": "Transactions to Decide",
+		"link_to": "finAPI Transaction Match",
+		"type": "DocType",
+		"doc_view": "List",
+		"stats_filter": '[["finAPI Transaction Match","status","=","Open"]]',
+	},
 	# Native ERPNext from here on — this app only supplies the feed.
 	{
 		"label": "Bank Transactions",

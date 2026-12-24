@@ -21,6 +21,9 @@ add_to_apps_screen = [
 	}
 ]
 
+# A remembered match must not keep anybody from deleting a cancelled Bank Transaction.
+ignore_links_on_delete = ["finAPI Transaction Match"]
+
 # Scheduled tasks
 # ---------------
 # Pull new bank transactions from finAPI into native Bank Transaction records.

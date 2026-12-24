@@ -236,9 +236,12 @@ class TestSyncConnectionWiring(IntegrationTestCase):
 	def _run(self, fetched, created):
 		from unittest.mock import patch
 
+		def imported(*args, counts, **kwargs):
+			counts.update(fetched=fetched, created=created)
+
 		with (
 			patch.object(sync, "get_user_session", return_value=(object(), "token")),
-			patch.object(sync, "_import_transactions", return_value=(fetched, created)),
+			patch.object(sync, "_import_transactions", side_effect=imported),
 			patch.object(sync, "run_bank_transaction_rules", return_value=True) as rules,
 		):
 			result = sync.sync_connection(self.connection, update_bank=False)
