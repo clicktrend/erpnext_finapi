@@ -327,7 +327,9 @@ class TestKnownTransactions(IntegrationTestCase):
 		self.assertEqual(result["status"], "Error")
 		self.assertEqual(result["created"], 1)
 		self.assertEqual(len(self.rows()), 1)  # no draft of the failed one stays behind
-		self.assertCounts(self.fetch(good, {**bad, "currency": "EUR"}), created=1, known=1, unclear=0)
+		# The text of the failed run stays on the connection until the bank is updated again.
+		self.assertCounts(self.run_sync(good, {**bad, "currency": "EUR"}), created=1, known=1, unclear=0)
+		self.assertEqual(len(self.rows()), 2)
 
 	def test_stock_from_an_earlier_version_is_recognised(self):
 		tx = self.tx()
