@@ -21,16 +21,27 @@ that created rows is to hand them to ERPNext's own ``Bank Transaction Rule`` eva
 
 from __future__ import annotations
 
+import contextlib
 import time
+from collections import Counter
+from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, now_datetime, today
+from frappe.utils import add_days, flt, getdate, now_datetime, today
 
 from erpnext_finapi.finapi import constants as c
+from erpnext_finapi.finapi import matching
 from erpnext_finapi.finapi.exceptions import FinApiError, ScaChallengeRequired
-from erpnext_finapi.finapi.mapping import map_transaction, transaction_id
+from erpnext_finapi.finapi.mapping import (
+	TRANSACTION_ID_PREFIX,
+	map_transaction,
+	parse_date,
+	transaction_id,
+)
 from erpnext_finapi.session import get_user_session
+
+MATCH = "finAPI Transaction Match"
 
 # --------------------------------------------------------------------------- #
 # Entry points
@@ -74,6 +85,8 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 	log = frappe.new_doc("finAPI Sync Log")
 	log.bank_connection = doc.name
 	log.sync_start = now_datetime()
+	# Filled while the run goes on, so an aborted run still reports what it did.
+	counts = Counter()
 
 	try:
 		client, token = get_user_session(doc.finapi_user)
@@ -87,8 +100,8 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			# immediately would miss them until the next run.
 			time.sleep(c.POST_UPDATE_SETTLE_SECONDS)
 
-		fetched, created = _import_transactions(doc, settings, client=client, token=token)
-		if created:
+		_import_transactions(doc, settings, client=client, token=token, counts=counts)
+		if counts["created"]:
 			run_bank_transaction_rules()
 
 		doc.db_set("last_sync", now_datetime(), update_modified=False)
@@ -96,8 +109,6 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			doc.db_set("last_error", None, update_modified=False)
 
 		log.status = "Partial" if doc.status == "Update Required" else "Success"
-		log.transactions_fetched = fetched
-		log.transactions_created = created
 		log.error_message = doc.last_error
 	except Exception as e:
 		log.status = "Error"
@@ -108,14 +119,18 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			title=_("finAPI sync failed for {0}").format(connection), message=frappe.get_traceback()
 		)
 	finally:
+		for key in ("fetched", "created", "known", "unclear"):
+			log.set(f"transactions_{key}", counts[key])
 		log.sync_end = now_datetime()
 		log.insert(ignore_permissions=True)
 
 	return {
 		"connection": doc.name,
 		"status": log.status,
-		"fetched": log.transactions_fetched or 0,
-		"created": log.transactions_created or 0,
+		"fetched": counts["fetched"],
+		"created": counts["created"],
+		"known": counts["known"],
+		"unclear": counts["unclear"],
 		"error": log.error_message,
 	}
 
@@ -162,7 +177,8 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 # --------------------------------------------------------------------------- #
 
 
-def _import_transactions(doc, settings, *, client, token: str) -> tuple[int, int]:
+def _import_transactions(doc, settings, *, client, token: str, counts: Counter) -> None:
+	"""Create what is not on the account yet; count every transaction as created, known or unclear."""
 	accounts = {
 		str(row.finapi_account_id): row.bank_account for row in (doc.accounts or []) if row.bank_account
 	}
@@ -172,7 +188,7 @@ def _import_transactions(doc, settings, *, client, token: str) -> tuple[int, int
 			_("No finAPI account is linked to an ERPNext Bank Account — nothing to import."),
 			update_modified=False,
 		)
-		return 0, 0
+		return
 
 	transactions = client.get_transactions(
 		token=token,
@@ -180,16 +196,228 @@ def _import_transactions(doc, settings, *, client, token: str) -> tuple[int, int
 		min_import_date=_sync_since(doc, settings),
 	)
 
-	created = 0
+	fetched = {}
 	for transaction in transactions:
 		bank_account = accounts.get(str(transaction.get("accountId")))
-		if not bank_account:
-			continue
-		if create_bank_transaction(transaction, bank_account):
-			created += 1
+		if bank_account:
+			fetched[transaction_id(transaction.get("id"))] = (transaction, bank_account)
+
+	lock_bank_accounts(accounts.values())
+	todo, records = _sort_out(fetched, set(accounts.values()), counts)
+
+	new_questions = []
+	for bank_account, items in todo.items():
+		incoming = [_entry_of_transaction(transaction, bank_account) for transaction in items]
+		decisions = matching.plan(incoming, _rows(bank_account, incoming, fetched))
+		for transaction, entry, decision in zip(items, incoming, decisions, strict=True):
+			record = records.get(entry.key)
+			if decision.state == matching.NEW:
+				name = create_bank_transaction(transaction, bank_account)
+				if record:
+					save_match(record, status="New", bank_transaction=name, reason=None)
+				counts["created" if name else "known"] += 1
+				continue
+			unclear = decision.state == matching.UNCLEAR
+			record = record or frappe.new_doc(MATCH)
+			is_new_question = unclear and record.status != "Open"
+			save_match(
+				record,
+				status="Open" if unclear else "Known",
+				bank_transaction=decision.row,
+				reason=decision.reason,
+				collective=int(decision.collective),
+				**_match_values(transaction, bank_account, doc.name),
+			)
+			if is_new_question:
+				new_questions.append(record.name)
+			counts["unclear" if unclear else "known"] += 1
+
+	if new_questions:
+		_notify_accountants(
+			subject=_("finAPI: {0} transaction(s) wait for your decision").format(len(new_questions)),
+			message=_(
+				"They may be on the bank account already, so they have not been created. "
+				"Open the list 'finAPI Transaction Match' and decide for each one."
+			),
+			document_name=doc.name,
+		)
 
 	_stamp_last_integration_date(accounts.values())
-	return len(transactions), created
+
+
+def forget_bank_transaction(doc, method=None) -> None:
+	"""``on_trash`` of ``Bank Transaction``: what was matched to it is looked at again by the next sync."""
+	frappe.db.set_value(MATCH, {"bank_transaction": doc.name}, "bank_transaction", None)
+
+
+def lock_bank_accounts(bank_accounts) -> None:
+	"""One writer per account: two syncs at once would both see the account without the new rows.
+
+	Commits first, so that what is read after the lock includes what the other one committed.
+	"""
+	if not frappe.flags.in_test:
+		frappe.db.commit()  # nosemgrep
+	frappe.db.sql(
+		"select `name` from `tabBank Account` where `name` in %(names)s order by `name` for update",
+		{"names": sorted(set(bank_accounts))},
+	)
+
+
+def _sort_out(fetched: dict, bank_accounts: set, counts: Counter) -> tuple[dict, dict]:
+	"""What has to be compared with the account, per bank account; and the records to update.
+
+	Settled already are transactions this feed created and those it remembers. A remembered row that
+	was cancelled or deleted since answers for nothing any more, so its transaction is looked at again,
+	whether finAPI delivers it again or not.
+	"""
+	# Only the records this run needs: there is one for every transaction ever recognised.
+	records = {r.transaction_id: r for r in _match_records({"transaction_id": ["in", list(fetched)]})}
+	orphaned = frappe.db.sql(
+		"""
+		select m.`name` from `tabfinAPI Transaction Match` m
+		left join `tabBank Transaction` t on t.`name` = m.`bank_transaction`
+		where m.`bank_account` in %(accounts)s and (t.`name` is null or t.`docstatus` = 2)
+		""",
+		{"accounts": sorted(bank_accounts)},
+		pluck=True,
+	)
+
+	items = dict(fetched)
+	for name in orphaned:
+		record = frappe.get_doc(MATCH, name)
+		records[record.transaction_id] = record
+		if record.transaction_id not in items:
+			items[record.transaction_id] = (frappe.parse_json(record.payload), record.bank_account)
+
+	todo = {}
+	for key, (transaction, bank_account) in items.items():
+		record = records.get(key)
+		if frappe.db.exists("Bank Transaction", {"transaction_id": key}):
+			if key in fetched:
+				counts["fetched"] += 1
+				counts["known"] += 1
+			continue
+		counts["fetched"] += 1
+		if record and _live(record.bank_transaction):
+			counts["unclear" if record.status == "Open" else "known"] += 1
+			continue
+		todo.setdefault(bank_account, []).append(transaction)
+	return todo, records
+
+
+def _match_records(filters: dict) -> list:
+	if not filters["transaction_id"][1]:
+		return []
+	return [frappe.get_doc(MATCH, name) for name in frappe.get_all(MATCH, filters, pluck="name")]
+
+
+def _live(bank_transaction: str | None) -> bool:
+	if not bank_transaction:
+		return False
+	return frappe.db.get_value("Bank Transaction", bank_transaction, "docstatus") in (0, 1)
+
+
+def _rows(bank_account: str, incoming: list, fetched: dict) -> list[matching.Entry]:
+	"""The transactions on the account that do not answer for a fetched one yet."""
+	days = [day for entry in incoming for day in (entry.date, entry.value_date) if day]
+	if not days:
+		return []
+	rows = frappe.get_all(
+		"Bank Transaction",
+		filters={
+			"bank_account": bank_account,
+			"docstatus": ["<", 2],
+			"date": [
+				"between",
+				[add_days(min(days), -matching.NEAR_DAYS), add_days(max(days), matching.NEAR_DAYS)],
+			],
+		},
+		fields=[
+			"name",
+			"date",
+			"deposit",
+			"withdrawal",
+			"currency",
+			"description",
+			"reference_number",
+			"bank_party_name",
+			"bank_party_iban",
+			"transaction_id",
+		],
+		order_by="date asc, name asc",
+	)
+	taken = set()
+	if rows:
+		taken = set(
+			frappe.get_all(
+				MATCH,
+				{
+					"bank_account": bank_account,
+					"bank_transaction": ["in", [r.name for r in rows]],
+					"status": ["in", ["Open", "Known", "Same"]],
+				},
+				pluck="bank_transaction",
+			)
+		)
+	return [
+		matching.Entry(
+			key=row.name,
+			date=getdate(row.date),
+			amount=_money(flt(row.deposit) - flt(row.withdrawal)),
+			currency=row.currency or "",
+			party=row.bank_party_name or "",
+			iban=row.bank_party_iban or "",
+			purpose=row.description or "",
+			reference=row.reference_number or "",
+			feed=(row.transaction_id or "").startswith(TRANSACTION_ID_PREFIX),
+		)
+		for row in rows
+		if row.name not in taken and row.transaction_id not in fetched
+	]
+
+
+def _money(value) -> Decimal:
+	return Decimal(f"{flt(value):.2f}")
+
+
+def _entry_of_transaction(transaction: dict, bank_account: str) -> matching.Entry:
+	values = map_transaction(transaction, bank_account)
+	return matching.Entry(
+		key=values["transaction_id"],
+		date=values["date"],
+		value_date=parse_date(transaction.get("valueDate")),
+		amount=_money(values["deposit"] - values["withdrawal"]),
+		currency=values["currency"] or "",
+		party=values["bank_party_name"] or "",
+		iban=values["bank_party_iban"] or "",
+		purpose=transaction.get("purpose") or "",
+		reference=transaction.get("endToEndReference") or "",
+	)
+
+
+def _match_values(transaction: dict, bank_account: str, connection: str) -> dict:
+	values = map_transaction(transaction, bank_account)
+	return {
+		"transaction_id": values["transaction_id"],
+		"bank_account": bank_account,
+		"bank_connection": connection,
+		"date": values["date"],
+		"value_date": parse_date(transaction.get("valueDate")),
+		"amount": values["deposit"] - values["withdrawal"],
+		"currency": values["currency"],
+		"party_name": (values["bank_party_name"] or "")[:140],
+		"party_iban": (values["bank_party_iban"] or "")[:140],
+		"purpose": transaction.get("purpose"),
+		"reference": values["reference_number"],
+		"payload": frappe.as_json(transaction),
+	}
+
+
+def save_match(match, **values) -> None:
+	match.update(values)
+	match.flags.from_feed = True
+	# The rights belong to the action that leads here, not to the record.
+	match.save(ignore_permissions=True)
 
 
 def _sync_since(doc, settings) -> str:
@@ -208,18 +436,27 @@ def _sync_since(doc, settings) -> str:
 
 
 def create_bank_transaction(transaction: dict, bank_account: str) -> str | None:
-	"""Create and submit one native ``Bank Transaction``. Returns its name, or None if known.
+	"""Create and submit one native ``Bank Transaction``. Returns its name, or None if the id exists.
 
-	Deduplication is by ``transaction_id`` so re-reading an overlapping window — or a
-	retry after a half-finished run — never doubles anything.
+	The ``transaction_id`` check is the last line of defence; what other sources wrote is
+	recognised before, in :mod:`erpnext_finapi.finapi.matching`.
 	"""
 	external_id = transaction_id(transaction.get("id"))
 	if frappe.db.exists("Bank Transaction", {"transaction_id": external_id}):
 		return None
 
 	doc = frappe.get_doc(map_transaction(transaction, bank_account))
-	doc.insert(ignore_permissions=True)
-	doc.submit()
+	frappe.db.savepoint("finapi_transaction")
+	try:
+		doc.insert(ignore_permissions=True)
+		doc.submit()
+	except Exception:
+		# No draft stays behind: it would pass for imported at the next run.
+		# After a deadlock the database has dropped the savepoint already; the cause must
+		# reach the log, not the complaint about the savepoint.
+		with contextlib.suppress(Exception):
+			frappe.db.rollback(save_point="finapi_transaction")
+		raise
 	return doc.name
 
 

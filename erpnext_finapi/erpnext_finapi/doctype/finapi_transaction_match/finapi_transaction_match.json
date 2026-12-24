@@ -1,0 +1,186 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-24 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "reason",
+  "bank_transaction",
+  "column_break_a",
+  "bank_account",
+  "bank_connection",
+  "transaction_id",
+  "collective",
+  "section_fetched",
+  "date",
+  "value_date",
+  "amount",
+  "currency",
+  "column_break_b",
+  "party_name",
+  "party_iban",
+  "reference",
+  "purpose",
+  "payload"
+ ],
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "read_only": 1,
+   "options": "Open\nKnown\nSame\nNew",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Open: waits for a decision. Known: recognised automatically. Same / New: decided by a person."
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Why",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bank_transaction",
+   "fieldtype": "Link",
+   "label": "Bank Transaction",
+   "read_only": 1,
+   "options": "Bank Transaction",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_a",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "label": "Bank Account",
+   "read_only": 1,
+   "options": "Bank Account",
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "bank_connection",
+   "fieldtype": "Link",
+   "label": "Bank Connection",
+   "read_only": 1,
+   "options": "finAPI Bank Connection",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "transaction_id",
+   "fieldtype": "Data",
+   "label": "Transaction ID",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "collective",
+   "fieldtype": "Check",
+   "label": "Part of a Collective Booking",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_fetched",
+   "fieldtype": "Section Break",
+   "label": "Fetched Transaction"
+  },
+  {
+   "fieldname": "date",
+   "fieldtype": "Date",
+   "label": "Date",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "value_date",
+   "fieldtype": "Date",
+   "label": "Value Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "read_only": 1,
+   "options": "currency",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "read_only": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "column_break_b",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "party_name",
+   "fieldtype": "Data",
+   "label": "Party Name",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "party_iban",
+   "fieldtype": "Data",
+   "label": "Party IBAN",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Small Text",
+   "label": "Reference",
+   "read_only": 1
+  },
+  {
+   "fieldname": "purpose",
+   "fieldtype": "Small Text",
+   "label": "Purpose",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "JSON",
+   "label": "Payload",
+   "read_only": 1,
+   "hidden": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-24 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ERPNext finAPI",
+ "name": "finAPI Transaction Match",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "party_name",
+ "track_changes": 1
+}

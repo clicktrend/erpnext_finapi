@@ -26,6 +26,8 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 
 - ✅ Scheduler sync → native `Bank Transaction`, deduplicated by `transaction_id` (`finapi:` prefix)
   + `finAPI Sync Log` per run
+- ✅ Transactions already on the account from other sources are not created again
+  (`finAPI Transaction Match` for the doubtful ones)
 - ✅ **Two-stage sync** — `update_bank_connection` (finAPI ← bank) *then* read; reading alone
   freezes the feed on the import-time snapshot
 - ✅ Manual **Sync Now**; `last_sync` cursor (`minImportDate` + overlap),
