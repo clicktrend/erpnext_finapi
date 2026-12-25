@@ -28,7 +28,7 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, flt, getdate, now_datetime, today
+from frappe.utils import add_days, flt, get_datetime, getdate, now_datetime, today
 
 from erpnext_finapi.finapi import constants as c
 from erpnext_finapi.finapi import matching
@@ -42,32 +42,70 @@ from erpnext_finapi.finapi.mapping import (
 from erpnext_finapi.session import get_user_session
 
 MATCH = "finAPI Transaction Match"
+MAX_CONSECUTIVE_SYNC_ERRORS = c.PSD2_UNATTENDED_UPDATES_PER_DAY
 
 # --------------------------------------------------------------------------- #
 # Entry points
 # --------------------------------------------------------------------------- #
 
 
+def _consent_expired(consent_expiry) -> bool:
+	if not consent_expiry:
+		return False
+	return get_datetime(consent_expiry) <= now_datetime()
+
+
+def reset_error_retries(*, finapi_user: str | None = None) -> None:
+	"""Re-arm scheduled retries after credentials or settings were updated."""
+	if not frappe.db.exists("DocType", "finAPI Bank Connection"):
+		return
+	if not frappe.db.has_column("finAPI Bank Connection", "consecutive_errors"):
+		return
+	filters: dict = {"status": "Error"}
+	if finapi_user:
+		filters["finapi_user"] = finapi_user
+	frappe.db.set_value("finAPI Bank Connection", filters, "consecutive_errors", 0, update_modified=False)
+
+
 def sync_all_connections(update_bank: bool = True) -> list[dict]:
-	"""Sync every enabled connection. Used by the scheduler."""
+	"""Sync every enabled connection that does not require human intervention. Used by the scheduler."""
 	settings = frappe.get_single("finAPI Settings")
 	if not settings.auto_sync:
 		return []
 
-	connections = frappe.get_all(
+	fields = ["name", "status", "consent_expiry"]
+	if frappe.db.has_column("finAPI Bank Connection", "consecutive_errors"):
+		fields.append("consecutive_errors")
+
+	candidates = frappe.get_all(
 		"finAPI Bank Connection",
-		filters={"sync_enabled": 1, "status": ["in", ["Connected", "Update Required"]]},
-		pluck="name",
+		filters={"sync_enabled": 1, "status": ["in", ["Connected", "Error"]]},
+		fields=fields,
 	)
 
 	results = []
-	for connection in connections:
+	for row in candidates:
+		if _consent_expired(row.consent_expiry):
+			frappe.db.set_value(
+				"finAPI Bank Connection",
+				row.name,
+				{
+					"status": "Update Required",
+					"last_error": _("PSD2 consent has expired. Run 'Update connection' manually."),
+				},
+				update_modified=False,
+			)
+			continue
+
+		if row.status == "Error" and int(row.get("consecutive_errors") or 0) >= MAX_CONSECUTIVE_SYNC_ERRORS:
+			continue
+
 		# One broken connection must not stop the others.
 		try:
-			results.append(sync_connection(connection, update_bank=update_bank))
+			results.append(sync_connection(row.name, update_bank=update_bank))
 		except Exception:
 			frappe.log_error(
-				title=_("finAPI sync failed for {0}").format(connection),
+				title=_("finAPI sync failed for {0}").format(row.name),
 				message=frappe.get_traceback(),
 			)
 	return results
@@ -81,6 +119,7 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 	"""
 	doc = frappe.get_doc("finAPI Bank Connection", connection)
 	settings = frappe.get_single("finAPI Settings")
+	has_retry_column = frappe.db.has_column("finAPI Bank Connection", "consecutive_errors")
 
 	log = frappe.new_doc("finAPI Sync Log")
 	log.bank_connection = doc.name
@@ -100,21 +139,39 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			# immediately would miss them until the next run.
 			time.sleep(c.POST_UPDATE_SETTLE_SECONDS)
 
-		_import_transactions(doc, settings, client=client, token=token, counts=counts)
+		warning = _import_transactions(doc, settings, client=client, token=token, counts=counts)
 		if counts["created"]:
 			run_bank_transaction_rules()
 
 		doc.db_set("last_sync", now_datetime(), update_modified=False)
-		if not doc.last_error:
-			doc.db_set("last_error", None, update_modified=False)
+		if has_retry_column:
+			doc.db_set("consecutive_errors", 0, update_modified=False)
 
-		log.status = "Partial" if doc.status == "Update Required" else "Success"
-		log.error_message = doc.last_error
+		if updated or doc.status == "Error":
+			doc.db_set("status", "Connected", update_modified=False)
+
+		if doc.status == "Update Required":
+			log.status = "Partial"
+			log.error_message = doc.last_error or warning
+		else:
+			doc.db_set("last_error", warning, update_modified=False)
+			log.status = "Success"
+			log.error_message = warning
 	except Exception as e:
+		message = str(e)[:1000]
 		log.status = "Error"
-		log.error_message = str(e)[:1000]
-		doc.db_set("status", "Error", update_modified=False)
-		doc.db_set("last_error", str(e)[:1000], update_modified=False)
+		log.error_message = message
+		failures = int(getattr(doc, "consecutive_errors", 0) or 0) + 1
+		last_error = message
+		if failures >= MAX_CONSECUTIVE_SYNC_ERRORS:
+			pause_note = _(
+				"Scheduled sync paused after {0} consecutive errors. Fix the connection or run 'Sync Now'."
+			).format(failures)
+			last_error = f"{message}\n{pause_note}"[:1000]
+		updates: dict = {"status": "Error", "last_error": last_error}
+		if has_retry_column:
+			updates["consecutive_errors"] = failures
+		doc.db_set(updates, update_modified=False)
 		frappe.log_error(
 			title=_("finAPI sync failed for {0}").format(connection), message=frappe.get_traceback()
 		)
@@ -145,7 +202,8 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 
 	Inside the 90-day consent window finAPI replays the stored secrets and no human is
 	needed. If the bank insists on SCA there is nothing a scheduler can do — we flag the
-	connection for a manual update and still read whatever finAPI already has.
+	connection for a manual update and still read whatever finAPI already has. Any other
+	failure raises so the run is recorded as ``Error`` without advancing ``last_sync``.
 	"""
 	try:
 		client.update_bank_connection(
@@ -154,9 +212,6 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 			interface=doc.interface or c.INTERFACE_XS2A,
 			psu_headers=psu_headers,
 		)
-		if doc.status != "Connected":
-			doc.db_set("status", "Connected", update_modified=False)
-		doc.db_set("last_error", None, update_modified=False)
 		return True
 	except ScaChallengeRequired:
 		doc.db_set("status", "Update Required", update_modified=False)
@@ -166,10 +221,6 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 			update_modified=False,
 		)
 		return False
-	except FinApiError as e:
-		# Reading can still succeed — record the reason, do not abort the sync.
-		doc.db_set("last_error", str(e)[:1000], update_modified=False)
-		return False
 
 
 # --------------------------------------------------------------------------- #
@@ -177,24 +228,23 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 # --------------------------------------------------------------------------- #
 
 
-def _import_transactions(doc, settings, *, client, token: str, counts: Counter) -> None:
+def _import_transactions(doc, settings, *, client, token: str, counts: Counter) -> str | None:
 	"""Create what is not on the account yet; count every transaction as created, known or unclear."""
 	accounts = {
 		str(row.finapi_account_id): row.bank_account for row in (doc.accounts or []) if row.bank_account
 	}
 	if not accounts:
-		doc.db_set(
-			"last_error",
-			_("No finAPI account is linked to an ERPNext Bank Account — nothing to import."),
-			update_modified=False,
-		)
-		return
+		return _("No finAPI account is linked to an ERPNext Bank Account — nothing to import.")
 
 	transactions = client.get_transactions(
 		token=token,
 		account_ids=[int(a) for a in accounts if str(a).isdigit()],
 		min_import_date=_sync_since(doc, settings),
 	)
+	if not isinstance(transactions, list) or not all(
+		isinstance(t, dict) and t.get("id") not in (None, "") for t in transactions
+	):
+		raise FinApiError(_("finAPI did not return a valid transaction list."))
 
 	fetched = {}
 	for transaction in transactions:
@@ -243,6 +293,7 @@ def _import_transactions(doc, settings, *, client, token: str, counts: Counter) 
 		)
 
 	_stamp_last_integration_date(accounts.values())
+	return None
 
 
 def forget_bank_transaction(doc, method=None) -> None:
@@ -533,7 +584,7 @@ def check_consent_expiry() -> list[str]:
 		"finAPI Bank Connection",
 		filters={
 			"sync_enabled": 1,
-			"status": ["in", ["Connected", "Update Required"]],
+			"status": ["in", ["Connected", "Error", "Update Required"]],
 			"consent_expiry": ["<=", deadline],
 		},
 		fields=["name", "connection_name", "consent_expiry"],

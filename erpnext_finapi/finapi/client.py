@@ -118,9 +118,9 @@ class FinApiClient:
 			timeout=self.timeout,
 		)
 
-		body = self._parse_body(resp)
+		body, valid_json = self._decode_body(resp)
 
-		if resp.status_code == c.HTTP_ADDITIONAL_AUTHENTICATION_REQUIRED and expect_sca:
+		if resp.status_code == c.HTTP_ADDITIONAL_AUTHENTICATION_REQUIRED and expect_sca and valid_json:
 			self._raise_sca(body)
 
 		if resp.status_code in (401, 403):
@@ -137,14 +137,29 @@ class FinApiClient:
 				response_body=body,
 			)
 
+		if not valid_json:
+			raise FinApiError(
+				f"finAPI returned an invalid JSON response ({resp.status_code})",
+				status_code=resp.status_code,
+				response_body=body,
+			)
+
 		return body
 
 	@staticmethod
-	def _parse_body(resp: requests.Response) -> dict:
+	def _decode_body(resp: requests.Response) -> tuple[dict, bool]:
 		try:
-			return resp.json()
+			parsed = resp.json()
 		except ValueError:
-			return {"raw": resp.text}
+			return {"raw": resp.text}, False
+		if not isinstance(parsed, dict):
+			return {"raw": resp.text}, False
+		return parsed, True
+
+	@staticmethod
+	def _parse_body(resp: requests.Response) -> dict:
+		body, _ = FinApiClient._decode_body(resp)
+		return body
 
 	@staticmethod
 	def _error_message(body: dict) -> str | None:
@@ -476,7 +491,38 @@ class FinApiClient:
 			params["minImportDate"] = min_import_date
 		if min_bank_booking_date:
 			params["minBankBookingDate"] = min_bank_booking_date
-		return self._request("GET", c.EP_TRANSACTIONS, token=token, params=params)
+		body = self._request("GET", c.EP_TRANSACTIONS, token=token, params=params)
+		transactions = body.get("transactions")
+		if not isinstance(transactions, list):
+			raise FinApiError(
+				"finAPI transactions response is missing a 'transactions' list",
+				status_code=200,
+				response_body=body,
+			)
+		if not all(isinstance(tx, dict) and tx.get("id") not in (None, "") for tx in transactions):
+			raise FinApiError(
+				"finAPI transactions response contains invalid transaction entries",
+				status_code=200,
+				response_body=body,
+			)
+		paging = body.get("paging")
+		if paging is not None:
+			if not isinstance(paging, dict):
+				raise FinApiError(
+					"finAPI transactions response contains invalid 'paging' metadata",
+					status_code=200,
+					response_body=body,
+				)
+			if paging.get("pageCount") is not None:
+				try:
+					int(paging["pageCount"])
+				except (TypeError, ValueError) as exc:
+					raise FinApiError(
+						"finAPI transactions response contains an invalid 'pageCount'",
+						status_code=200,
+						response_body=body,
+					) from exc
+		return body
 
 	def get_transactions(
 		self,

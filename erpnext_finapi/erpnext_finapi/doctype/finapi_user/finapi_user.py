@@ -11,7 +11,10 @@ from erpnext_finapi.session import get_user_session
 
 
 class finAPIUser(Document):
-	pass
+	def on_update(self):
+		from erpnext_finapi import sync
+
+		sync.reset_error_retries(finapi_user=self.name)
 
 
 @frappe.whitelist()
