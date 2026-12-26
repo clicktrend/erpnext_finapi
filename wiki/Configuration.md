@@ -89,6 +89,9 @@ not an error.
 
 - **Scheduled:** `erpnext_finapi.tasks.sync_all_bank_connections` runs **4×/day** (`0 7,11,15,19`)
   for every connection with *Include in Scheduled Sync*, provided *Enable Scheduled Sync* is on.
+  Connections in `Error` are retried automatically up to 4 consecutive times and then paused until
+  credentials/settings are saved or **Sync Now** succeeds; connections in `Update Required` wait for
+  a person to renew consent.
 - **Manual:** **Sync Now** on the connection (queued in the background).
 - Each run writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
   status / error). *Fetched* is the sum of the other three counts.

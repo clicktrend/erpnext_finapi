@@ -131,11 +131,19 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.company = frappe.db.get_value("Company", {}, "name")
 		if not self.company:
 			self.skipTest("no Company on this site")
-		self.bank_group = frappe.db.get_value(
-			"Account", {"company": self.company, "account_type": "Bank", "is_group": 1}, "name"
+		self.bank_group = (
+			frappe.db.get_value(
+				"Account", {"company": self.company, "account_type": "Bank", "is_group": 1}, "name"
+			)
+			or frappe.db.get_value(
+				"Account", {"company": self.company, "account_type": "Bank", "is_group": 0}, "parent_account"
+			)
+			or frappe.db.get_value(
+				"Account", {"company": self.company, "root_type": "Asset", "is_group": 1}, "name"
+			)
 		)
 		if not self.bank_group:
-			self.skipTest("no Bank Accounts group on this site")
+			self.skipTest("no Asset or Bank Accounts group on this site")
 
 		# Isolate scheduled runs from any other connection present on the bench.
 		prior_enabled = frappe.get_all("finAPI Bank Connection", {"sync_enabled": 1}, pluck="name")
@@ -360,6 +368,44 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertEqual(len(token_calls), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
 		self.assertEqual(len(self._logs(connection)), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
+
+	def test_permanent_bank_update_rejection_is_capped_at_four_attempts(self):
+		connection, _, _, _ = self._make_connection()
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
+			422,
+			{"errors": [{"message": "Stored bank PIN rejected"}]},
+		)
+
+		base = now_datetime()
+		for step in range(8):
+			with patch.object(sync, "now_datetime", return_value=add_days(base, step)):
+				tasks.sync_all_bank_connections()
+
+		update_calls = [r for r in self.server.requests if r["path"] == c.EP_BANK_CONNECTIONS_UPDATE]
+		self.assertEqual(len(update_calls), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(len(self._logs(connection)), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
+
+	def test_recovers_with_german_locale_active(self):
+		previous_lang = getattr(frappe.local, "lang", None)
+		frappe.local.lang = "de"
+		if previous_lang is None:
+			self.addCleanup(delattr, frappe.local, "lang")
+		else:
+			self.addCleanup(setattr, frappe.local, "lang", previous_lang)
+
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TRANSACTIONS] = [
+			(500, {"errors": [{"message": "Temporary error"}]}),
+			(200, {"transactions": [self._tx(account_id)]}),
+		]
+
+		first = tasks.sync_all_bank_connections()
+		self.assertEqual(first[0]["status"], "Error")
+		second = tasks.sync_all_bank_connections()
+		self.assertEqual(second[0]["status"], "Success")
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
 
 	def test_saving_user_credentials_resets_cap_for_next_scheduled_run(self):
 		connection, bank_account, account_id, username = self._make_connection()
