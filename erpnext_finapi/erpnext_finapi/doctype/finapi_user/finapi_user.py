@@ -11,7 +11,10 @@ from erpnext_finapi.session import get_user_session
 
 
 class finAPIUser(Document):
-	pass
+	def on_update(self):
+		from erpnext_finapi import sync
+
+		sync.reset_error_retries(finapi_user=self.name)
 
 
 @frappe.whitelist()
@@ -78,6 +81,7 @@ def discover_connections(user: str) -> dict:
 		connection.finapi_bank_id = str(bank.get("id")) if bank.get("id") else connection.finapi_bank_id
 		connection.interface = _first_interface(payload) or connection.interface
 		connection.status = "Connected"
+		connection.last_error = None
 		connection.consent_expiry = sca_flow.consent_expiry(payload)
 		connection.bank = _match_erpnext_bank(bank)
 

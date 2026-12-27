@@ -279,6 +279,60 @@ class TestTransactions(unittest.TestCase):
 
 		self.assertEqual(len(client.get_transactions(token=token)), 1)
 
+	def test_non_json_200_on_transactions_raises_error(self):
+		client, _ = make_client([TOKEN_RESPONSE, FakeResponse(200, None, text="<html>maintenance</html>")])
+		token = client.authenticate_default_client()
+
+		with self.assertRaises(FinApiError) as ctx:
+			client.get_transactions(token=token)
+
+		self.assertEqual(ctx.exception.status_code, 200)
+		self.assertIn("JSON", str(ctx.exception))
+
+	def test_non_object_json_200_on_transactions_raises_error(self):
+		client, _ = make_client([TOKEN_RESPONSE, FakeResponse(200, [], text="[]")])
+		token = client.authenticate_default_client()
+
+		with self.assertRaises(FinApiError) as ctx:
+			client.get_transactions(token=token)
+
+		self.assertEqual(ctx.exception.status_code, 200)
+
+	def test_json_without_transactions_raises_error(self):
+		client, _ = make_client([TOKEN_RESPONSE, FakeResponse(200, {"status": "maintenance"})])
+		token = client.authenticate_default_client()
+
+		with self.assertRaises(FinApiError) as ctx:
+			client.get_transactions(token=token)
+
+		self.assertIn("transactions", str(ctx.exception))
+
+	def test_transactions_not_a_list_raises_error(self):
+		for invalid in ({"transactions": None}, {"transactions": "none"}, {"transactions": {}}):
+			with self.subTest(body=invalid):
+				client, _ = make_client([TOKEN_RESPONSE, FakeResponse(200, invalid)])
+				token = client.authenticate_default_client()
+				with self.assertRaises(FinApiError):
+					client.get_transactions(token=token)
+
+	def test_transaction_entry_without_id_raises_error(self):
+		client, _ = make_client([TOKEN_RESPONSE, FakeResponse(200, {"transactions": [{"amount": 10.0}]})])
+		token = client.authenticate_default_client()
+
+		with self.assertRaises(FinApiError):
+			client.get_transactions(token=token)
+
+	def test_corrupt_second_page_raises_error(self):
+		pages = [
+			FakeResponse(200, {"transactions": [{"id": 1}], "paging": {"page": 1, "pageCount": 2}}),
+			FakeResponse(200, {"status": "truncated"}),
+		]
+		client, _ = make_client([TOKEN_RESPONSE, *pages])
+		token = client.authenticate_default_client()
+
+		with self.assertRaises(FinApiError):
+			client.get_transactions(token=token)
+
 
 class TestBanksAndAccounts(unittest.TestCase):
 	def test_bank_search_can_filter_test_banks(self):

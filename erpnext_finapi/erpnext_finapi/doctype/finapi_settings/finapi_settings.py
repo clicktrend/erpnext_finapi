@@ -14,7 +14,10 @@ class finAPISettings(Document):
 	# Nothing to derive: the hosts are constants per environment (finapi.constants), and
 	# both environments now live in this document side by side, so a single pair of
 	# "current host" fields would have been a lie half the time.
-	pass
+	def on_update(self):
+		from erpnext_finapi import sync
+
+		sync.reset_error_retries()
 
 
 def _check_permission() -> None:
