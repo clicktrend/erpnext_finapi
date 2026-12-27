@@ -29,6 +29,9 @@ except ImportError:  # frappe < v16
 	from frappe.tests.utils import FrappeTestCase as IntegrationTestCase
 
 from erpnext_finapi import sync, tasks
+from erpnext_finapi.erpnext_finapi.doctype.finapi_bank_connection.finapi_bank_connection import (
+	sync_now_foreground,
+)
 from erpnext_finapi.finapi import constants as c
 
 BANK = "_Test finAPI Recovery Bank"
@@ -592,6 +595,326 @@ class TestSyncRecovery(IntegrationTestCase):
 			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
 		)
 
+	def test_stage_one_510_and_stage_two_500_keeps_update_required(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
+			510,
+			{
+				"errors": [
+					{
+						"multiStepAuthentication": {
+							"hash": "sca-500",
+							"status": "CHALLENGE_RESPONSE_REQUIRED",
+						}
+					}
+				]
+			},
+		)
+		self.server.routes[c.EP_TRANSACTIONS] = (
+			500,
+			{"errors": [{"message": "Transactions backend down"}]},
+		)
+
+		first = tasks.sync_all_bank_connections()
+		self.assertEqual(len(first), 1)
+		self.assertEqual(first[0]["status"], "Error")
+		self.assertIn("Transactions backend down", first[0]["error"])
+		self.assertEqual(
+			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
+		)
+		last_error = frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or ""
+		self.assertIn("TAN", last_error)
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_sync"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 0)
+
+		(log,) = self._logs(connection)
+		self.assertEqual(log.status, "Error")
+		self.assertIn("Transactions backend down", log.error_message)
+
+		self.server.clear_requests()
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+		second = tasks.sync_all_bank_connections()
+		self.assertEqual(second, [])
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_update_required_sync_now_401_stays_update_required(self):
+		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
+		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
+		self.server.routes[c.EP_TOKEN] = (401, {"errors": [{"message": "Bad credentials"}]})
+
+		manual = sync_now_foreground(connection)
+		self.assertEqual(manual["status"], "Error")
+		self.assertIn("Bad credentials", manual["error"])
+		self.assertEqual(
+			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
+		)
+		self.assertIn("TAN", frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or "")
+
+		(log,) = self._logs(connection)
+		self.assertEqual(log.status, "Error")
+		self.assertIn("Bad credentials", log.error_message)
+
+		self.server.clear_requests()
+		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_update_required_sync_now_500_stays_update_required(self):
+		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
+		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
+			500,
+			{"errors": [{"message": "Bank update server error"}]},
+		)
+
+		manual = sync_now_foreground(connection)
+		self.assertEqual(manual["status"], "Error")
+		self.assertIn("Bank update server error", manual["error"])
+		self.assertEqual(
+			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
+		)
+		self.assertIn("TAN", frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or "")
+
+		(log,) = self._logs(connection)
+		self.assertEqual(log.status, "Error")
+		self.assertIn("Bank update server error", log.error_message)
+
+		self.server.clear_requests()
+		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_update_required_sync_now_transactions_500_stays_update_required(self):
+		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
+		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
+		self.server.routes[c.EP_TRANSACTIONS] = (
+			500,
+			{"errors": [{"message": "Transactions read error"}]},
+		)
+
+		manual = sync_now_foreground(connection)
+		self.assertEqual(manual["status"], "Error")
+		self.assertIn("Transactions read error", manual["error"])
+		self.assertEqual(
+			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
+		)
+		self.assertIn("TAN", frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or "")
+
+		(log,) = self._logs(connection)
+		self.assertEqual(log.status, "Error")
+		self.assertIn("Transactions read error", log.error_message)
+
+		self.server.clear_requests()
+		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_update_required_sync_now_unreachable_stays_update_required(self):
+		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
+		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
+
+		with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
+			manual = sync_now_foreground(connection)
+
+		self.assertEqual(manual["status"], "Error")
+		self.assertTrue(manual["error"])
+		self.assertEqual(
+			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
+		)
+		self.assertIn("TAN", frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or "")
+
+		(log,) = self._logs(connection)
+		self.assertEqual(log.status, "Error")
+
+		self.server.clear_requests()
+		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(len(self.server.requests), 0)
+
+	# -- 5. Extended outages (> 4 runs) & mixed auth/outage sequences ------- #
+
+	def test_recovers_after_six_unreachable_runs(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+
+		with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
+			for _ in range(6):
+				outage = tasks.sync_all_bank_connections()
+				self.assertEqual(len(outage), 1)
+				self.assertEqual(outage[0]["status"], "Error")
+
+		self.assertEqual(len(self._logs(connection)), 6)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
+		self.assertEqual(len(self._bank_rows(bank_account)), 0)
+
+		recovered = tasks.sync_all_bank_connections()
+		self.assertEqual(len(recovered), 1)
+		self.assertEqual(recovered[0]["status"], "Success")
+		self.assertEqual(recovered[0]["created"], 1)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_error"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_recovers_after_six_503_runs(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TRANSACTIONS] = (
+			503,
+			{"errors": [{"message": "Service temporarily unavailable"}]},
+		)
+
+		for _ in range(6):
+			outage = tasks.sync_all_bank_connections()
+			self.assertEqual(len(outage), 1)
+			self.assertEqual(outage[0]["status"], "Error")
+
+		self.assertEqual(len(self._logs(connection)), 6)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
+		self.assertEqual(len(self._bank_rows(bank_account)), 0)
+
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+		recovered = tasks.sync_all_bank_connections()
+		self.assertEqual(len(recovered), 1)
+		self.assertEqual(recovered[0]["status"], "Success")
+		self.assertEqual(recovered[0]["created"], 1)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_error"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_recovers_after_six_corrupt_response_runs(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TRANSACTIONS] = (200, b"<html>502 Bad Gateway</html>")
+
+		for _ in range(6):
+			outage = tasks.sync_all_bank_connections()
+			self.assertEqual(len(outage), 1)
+			self.assertEqual(outage[0]["status"], "Error")
+
+		self.assertEqual(len(self._logs(connection)), 6)
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_sync"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 0)
+
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+		recovered = tasks.sync_all_bank_connections()
+		self.assertEqual(len(recovered), 1)
+		self.assertEqual(recovered[0]["status"], "Success")
+		self.assertEqual(recovered[0]["created"], 1)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_error"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_outages_after_transient_401_do_not_trigger_cap(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TOKEN] = [
+			(401, {"errors": [{"message": "Transient auth hiccup"}]}),
+			(200, {"access_token": "tok-local"}),
+		]
+		self.server.routes[c.EP_TRANSACTIONS] = (
+			503,
+			{"errors": [{"message": "Upstream maintenance"}]},
+		)
+
+		for _ in range(5):
+			res = tasks.sync_all_bank_connections()
+			self.assertEqual(len(res), 1)
+			self.assertEqual(res[0]["status"], "Error")
+
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+		recovered = tasks.sync_all_bank_connections()
+		self.assertEqual(len(recovered), 1)
+		self.assertEqual(recovered[0]["status"], "Success")
+		self.assertEqual(recovered[0]["created"], 1)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_outages_between_401_errors_do_not_reset_or_trigger_cap(self):
+		connection, _, _, _ = self._make_connection()
+		auth_attempts = 0
+
+		def schedule_step(kind: str):
+			nonlocal auth_attempts
+			self.server._reset_defaults()
+			if kind == "401":
+
+				def reject_token(_entry):
+					nonlocal auth_attempts
+					auth_attempts += 1
+					return 401, {"errors": [{"message": "Bad credentials"}]}
+
+				self.server.routes[c.EP_TOKEN] = reject_token
+				return tasks.sync_all_bank_connections()
+			if kind == "503":
+				self.server.routes[c.EP_TOKEN] = (503, {"errors": [{"message": "Gateway unavailable"}]})
+				return tasks.sync_all_bank_connections()
+			if kind == "corrupt":
+				self.server.routes[c.EP_TRANSACTIONS] = (200, b"<html>truncated</html>")
+				return tasks.sync_all_bank_connections()
+			with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
+				return tasks.sync_all_bank_connections()
+
+		for kind in ("401", "503", "401", "unreachable", "401", "corrupt", "401"):
+			res = schedule_step(kind)
+			self.assertEqual(len(res), 1)
+			self.assertEqual(res[0]["status"], "Error")
+
+		self.assertEqual(auth_attempts, c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(len(self._logs(connection)), 7)
+
+		self.server.clear_requests()
+		for _ in range(4):
+			self.assertEqual(schedule_step("401"), [])
+		self.assertEqual(auth_attempts, c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_outages_between_stage_one_pin_rejections_keep_four_attempt_cap(self):
+		connection, _, _, _ = self._make_connection()
+		pin_rejections = 0
+
+		def reject_pin(_entry):
+			nonlocal pin_rejections
+			pin_rejections += 1
+			return 422, {"errors": [{"message": "Stored bank PIN rejected"}]}
+
+		for kind in ("422", "503", "422", "503", "422", "503", "422"):
+			if kind == "422":
+				self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = reject_pin
+			else:
+				self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
+					503,
+					{"errors": [{"message": "Bank connector down"}]},
+				)
+			res = tasks.sync_all_bank_connections()
+			self.assertEqual(len(res), 1)
+			self.assertEqual(res[0]["status"], "Error")
+
+		self.assertEqual(pin_rejections, c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(len(self._logs(connection)), 7)
+
+		self.server.clear_requests()
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = reject_pin
+		for _ in range(4):
+			self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(pin_rejections, c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(len(self.server.requests), 0)
+
+	def test_stock_connection_with_full_legacy_error_counter_recovers(self):
+		connection, bank_account, account_id, _ = self._make_connection(
+			status="Error",
+			last_error="finAPI request failed (503)\nScheduled sync paused after 4 consecutive errors.",
+		)
+		if frappe.db.has_column("finAPI Bank Connection", "consecutive_errors"):
+			frappe.db.set_value(
+				"finAPI Bank Connection",
+				connection,
+				"consecutive_errors",
+				c.PSD2_UNATTENDED_UPDATES_PER_DAY,
+				update_modified=False,
+			)
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+
+		results = tasks.sync_all_bank_connections()
+		self.assertEqual(len(results), 1)
+		self.assertEqual(results[0]["status"], "Success")
+		self.assertEqual(results[0]["created"], 1)
+		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
+		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_error"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
 	# -- 5. Seeded random property check against a reference oracle --------- #
 
 	def test_random_fault_and_recovery_sequences_match_oracle(self):
@@ -670,7 +993,8 @@ class TestSyncRecovery(IntegrationTestCase):
 				results = tasks.sync_all_bank_connections()
 				self.assertEqual(len(results), 1)
 				self.assertEqual(results[0]["status"], "Error")
-				consecutive_errors += 1
+				if step == "err_401":
+					consecutive_errors += 1
 
 			rows = self._bank_rows(bank_account)
 			self.assertEqual(len(rows), len(delivered))
