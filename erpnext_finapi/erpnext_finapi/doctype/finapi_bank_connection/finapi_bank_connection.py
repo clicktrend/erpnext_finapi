@@ -21,10 +21,10 @@ class finAPIBankConnection(Document):
 	"""
 
 	def on_update(self):
-		if frappe.db.has_column("finAPI Bank Connection", "consecutive_errors") and getattr(
-			self, "consecutive_errors", 0
+		if frappe.db.has_column("finAPI Bank Connection", "consecutive_auth_errors") and getattr(
+			self, "consecutive_auth_errors", 0
 		):
-			self.db_set("consecutive_errors", 0, update_modified=False)
+			self.db_set("consecutive_auth_errors", 0, update_modified=False)
 
 		# Accounts usually get linked by hand the first time: an ERPNext Bank Account
 		# frequently has no IBAN stored, so the automatic IBAN match finds nothing.

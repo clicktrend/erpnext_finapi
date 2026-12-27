@@ -42,7 +42,9 @@ from erpnext_finapi.finapi.mapping import (
 from erpnext_finapi.session import get_user_session
 
 MATCH = "finAPI Transaction Match"
-MAX_CONSECUTIVE_SYNC_ERRORS = c.PSD2_UNATTENDED_UPDATES_PER_DAY
+AUTH_RETRY_FIELD = "consecutive_auth_errors"
+MAX_CONSECUTIVE_AUTH_ERRORS = c.PSD2_UNATTENDED_UPDATES_PER_DAY
+CREDENTIAL_ERROR_CODES = frozenset({400, 401, 403, 422})
 
 # --------------------------------------------------------------------------- #
 # Entry points
@@ -55,16 +57,32 @@ def _consent_expired(consent_expiry) -> bool:
 	return get_datetime(consent_expiry) <= now_datetime()
 
 
+def _is_credential_error(exc: Exception) -> bool:
+	"""Only rejected credentials or PINs need a person; outages and corrupt replies recover alone."""
+	return (
+		isinstance(exc, FinApiError)
+		and not isinstance(exc, ScaChallengeRequired)
+		and exc.status_code in CREDENTIAL_ERROR_CODES
+	)
+
+
+def _update_required_hint(doc) -> str:
+	if _consent_expired(doc.consent_expiry):
+		return _("PSD2 consent has expired. Run 'Update connection' manually.")
+	return _("The bank requires strong authentication (TAN). Run 'Update connection' manually.")
+
+
 def reset_error_retries(*, finapi_user: str | None = None) -> None:
 	"""Re-arm scheduled retries after credentials or settings were updated."""
 	if not frappe.db.exists("DocType", "finAPI Bank Connection"):
 		return
-	if not frappe.db.has_column("finAPI Bank Connection", "consecutive_errors"):
+	if not frappe.db.has_column("finAPI Bank Connection", AUTH_RETRY_FIELD):
 		return
-	filters: dict = {"status": "Error"}
+	filters: dict = {AUTH_RETRY_FIELD: [">", 0]}
 	if finapi_user:
 		filters["finapi_user"] = finapi_user
-	frappe.db.set_value("finAPI Bank Connection", filters, "consecutive_errors", 0, update_modified=False)
+	for name in frappe.get_all("finAPI Bank Connection", filters=filters, pluck="name"):
+		frappe.db.set_value("finAPI Bank Connection", name, AUTH_RETRY_FIELD, 0, update_modified=False)
 
 
 def sync_all_connections(update_bank: bool = True) -> list[dict]:
@@ -74,8 +92,8 @@ def sync_all_connections(update_bank: bool = True) -> list[dict]:
 		return []
 
 	fields = ["name", "status", "consent_expiry"]
-	if frappe.db.has_column("finAPI Bank Connection", "consecutive_errors"):
-		fields.append("consecutive_errors")
+	if frappe.db.has_column("finAPI Bank Connection", AUTH_RETRY_FIELD):
+		fields.append(AUTH_RETRY_FIELD)
 
 	candidates = frappe.get_all(
 		"finAPI Bank Connection",
@@ -97,7 +115,7 @@ def sync_all_connections(update_bank: bool = True) -> list[dict]:
 			)
 			continue
 
-		if row.status == "Error" and int(row.get("consecutive_errors") or 0) >= MAX_CONSECUTIVE_SYNC_ERRORS:
+		if row.status == "Error" and int(row.get(AUTH_RETRY_FIELD) or 0) >= MAX_CONSECUTIVE_AUTH_ERRORS:
 			continue
 
 		# One broken connection must not stop the others.
@@ -119,7 +137,7 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 	"""
 	doc = frappe.get_doc("finAPI Bank Connection", connection)
 	settings = frappe.get_single("finAPI Settings")
-	has_retry_column = frappe.db.has_column("finAPI Bank Connection", "consecutive_errors")
+	has_retry_column = frappe.db.has_column("finAPI Bank Connection", AUTH_RETRY_FIELD)
 
 	log = frappe.new_doc("finAPI Sync Log")
 	log.bank_connection = doc.name
@@ -145,12 +163,14 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 
 		doc.db_set("last_sync", now_datetime(), update_modified=False)
 		if has_retry_column:
-			doc.db_set("consecutive_errors", 0, update_modified=False)
+			doc.db_set(AUTH_RETRY_FIELD, 0, update_modified=False)
 
-		if updated or doc.status == "Error":
+		if (updated and not _consent_expired(doc.consent_expiry)) or doc.status == "Error":
 			doc.db_set("status", "Connected", update_modified=False)
 
 		if doc.status == "Update Required":
+			if not doc.last_error:
+				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 			log.status = "Partial"
 			log.error_message = doc.last_error or warning
 		else:
@@ -161,17 +181,24 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 		message = str(e)[:1000]
 		log.status = "Error"
 		log.error_message = message
-		failures = int(getattr(doc, "consecutive_errors", 0) or 0) + 1
-		last_error = message
-		if failures >= MAX_CONSECUTIVE_SYNC_ERRORS:
-			pause_note = _(
-				"Scheduled sync paused after {0} consecutive errors. Fix the connection or run 'Sync Now'."
-			).format(failures)
-			last_error = f"{message}\n{pause_note}"[:1000]
-		updates: dict = {"status": "Error", "last_error": last_error}
-		if has_retry_column:
-			updates["consecutive_errors"] = failures
-		doc.db_set(updates, update_modified=False)
+		if doc.status == "Update Required":
+			if not doc.last_error:
+				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
+		else:
+			auth_failures = int(getattr(doc, AUTH_RETRY_FIELD, 0) or 0)
+			if _is_credential_error(e):
+				auth_failures += 1
+			last_error = message
+			if auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS:
+				pause_note = _(
+					"Scheduled sync paused after {0} consecutive authentication failures. "
+					"Fix the credentials or run 'Sync Now'."
+				).format(auth_failures)
+				last_error = f"{message}\n{pause_note}"[:1000]
+			updates: dict = {"status": "Error", "last_error": last_error}
+			if has_retry_column:
+				updates[AUTH_RETRY_FIELD] = auth_failures
+			doc.db_set(updates, update_modified=False)
 		frappe.log_error(
 			title=_("finAPI sync failed for {0}").format(connection), message=frappe.get_traceback()
 		)
@@ -214,12 +241,15 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 		)
 		return True
 	except ScaChallengeRequired:
-		doc.db_set("status", "Update Required", update_modified=False)
-		doc.db_set(
-			"last_error",
-			_("The bank requires strong authentication (TAN). Run 'Update connection' manually."),
-			update_modified=False,
-		)
+		updates: dict = {
+			"status": "Update Required",
+			"last_error": _(
+				"The bank requires strong authentication (TAN). Run 'Update connection' manually."
+			),
+		}
+		if frappe.db.has_column("finAPI Bank Connection", AUTH_RETRY_FIELD):
+			updates[AUTH_RETRY_FIELD] = 0
+		doc.db_set(updates, update_modified=False)
 		return False
 
 
@@ -587,13 +617,16 @@ def check_consent_expiry() -> list[str]:
 			"status": ["in", ["Connected", "Error", "Update Required"]],
 			"consent_expiry": ["<=", deadline],
 		},
-		fields=["name", "connection_name", "consent_expiry"],
+		fields=["name", "connection_name", "consent_expiry", "last_error"],
 	)
 
 	for connection in connections:
 		expired = getdate(connection.consent_expiry) <= getdate(today())
 		if expired:
-			frappe.db.set_value("finAPI Bank Connection", connection.name, "status", "Update Required")
+			updates: dict = {"status": "Update Required"}
+			if not connection.last_error:
+				updates["last_error"] = _("PSD2 consent has expired. Run 'Update connection' manually.")
+			frappe.db.set_value("finAPI Bank Connection", connection.name, updates)
 
 		_notify_accountants(
 			subject=(
