@@ -1,7 +1,8 @@
 # finAPI Account Setup
 
 `erpnext_finapi` is **bring-your-own-contract**: you use your own finAPI mandator. finAPI's
-**sandbox is free**, so you can develop and test the whole flow without a paid agreement.
+**sandbox is free**, so you can try the app without a paid agreement. Our own verification
+ran against a live contract; an end-to-end run against the sandbox is still open.
 
 ## 1. Create a finAPI account
 
@@ -16,7 +17,7 @@ OAuth clients (a *data* client and an *admin* client).
 | **Admin client** | `/api/v2/mandatorAdmin/*`, the V1→V2 version switch | create users, search banks |
 
 Using the wrong client for an operation returns **`403`**. Put each pair into the matching field
-in [finAPI Settings](Configuration).
+in [finAPI Settings](Configuration.md).
 
 ## 3. Hosts
 
@@ -54,4 +55,4 @@ POST {host}/api/v1/mandatorAdmin/switchApiVersion
 The hosted WebForm 2.0 import (`POST /api/webForms/bankConnectionImport`) is a separate finAPI
 product. On a live mandator that hasn't been enabled for it, finAPI returns **`403 "Access Denied"`** —
 contact finAPI support to activate it. Until then, use the **direct multi-step** SCA path, which
-works with a standard licensed mandator. See [SCA Flows](SCA-Flows).
+finAPI documents as for licensed customers only — ask them whether your contract covers it. See [SCA Flows](SCA-Flows.md).

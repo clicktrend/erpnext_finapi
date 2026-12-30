@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- [Frappe](https://github.com/frappe/frappe) **v15+** (developed and tested on **v16**)
-- [ERPNext](https://github.com/frappe/erpnext) **v15+** (developed and tested on **v16**) — provides
+- [Frappe](https://github.com/frappe/frappe) **v16**
+- [ERPNext](https://github.com/frappe/erpnext) **v16** — provides
   `Bank`, `Bank Account`, `Bank Transaction` and the Bank Reconciliation Tool that this app feeds
 - A finAPI Access account ([sandbox is free](https://finapi.io/))
 
@@ -44,4 +44,4 @@ bench --site dev.local clear-cache
 ```
 
 Then open **finAPI Settings** and configure the **Sandbox** environment — see
-[Configuration](Configuration).
+[Configuration](Configuration.md).

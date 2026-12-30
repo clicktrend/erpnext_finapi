@@ -33,7 +33,7 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
   freezes the feed on the import-time snapshot
 - ✅ Manual **Sync Now**; `last_sync` cursor (`minImportDate` + overlap),
   native `Bank Account.last_integration_date`
-- ✅ 90-day SCA re-consent: watchdog task, `Update Required` status, **Update Connection** flow
+- ✅ SCA re-consent: watchdog task, `Update Required` status, **Update Connection** flow
 - ✅ Verified against a real live mandator: connection adopted, accounts mapped, real
   transactions written as submitted `Bank Transaction`s, re-run created 0 duplicates
 - ✅ After a run that created rows, ERPNext's own **Bank Transaction Rules** (v16+) are queued —
@@ -42,7 +42,7 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 ## Phase 3 — WebForm 2.0 & live
 
 - ⬜ WebForm 2.0 import incl. `allow_guest` callback + status polling
-- ⬜ Live mandator support; redirect-URL whitelisting
+- ⬜ Redirect-URL whitelisting for the web form
 - ✅ Live-verified read path (data-client token, user token, connections, accounts, paged
   transaction read) against a production mandator
 - ✅ Live SCA import against a real bank (interactive, real chipTAN)
@@ -59,9 +59,9 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 - ⬜ Frappe Cloud Marketplace listing / GitHub release
 - ⬜ Translations (DE/EN)
 
-> **Release gate:** the public GPL release is gated on **WebForm 2.0** (Phase 3). The direct
-> multi-step flow accepts PIN/TAN server-side, which is fine for a self-hosted operator who owns
-> the decision, but should not be shipped to the community as the default path.
+> **Public beta before WebForm 2.0:** the direct multi-step flow accepts PIN/TAN server-side. That is
+> the operator's own decision on a self-hosted system, and the README says so up front. WebForm 2.0
+> becomes the recommended path as soon as it is built.
 
 ## Phase 5 — v16 unified bank-feed interface (align when public)
 
@@ -83,5 +83,5 @@ for this app.
 
 ## Phase 6 — Optional / later
 
-- ⬜ Second provider layer: **EBICS** (no 90-day re-consent) behind the same client abstraction
+- ⬜ Second provider layer: **EBICS** (no recurring re-consent) behind the same client abstraction
 - ⬜ Payment Initiation (PIS) → confirm outbound `Payment Entry` (touches the gateway side; separate)

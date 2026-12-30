@@ -7,12 +7,12 @@ sync transactions, reconcile with ERPNext's native tools.
 
 ## Pages
 
-- **[Installation](Installation)** — install into a bench and a site
-- **[Configuration](Configuration)** — finAPI Settings, finAPI User, environments
-- **[finAPI Account Setup](finAPI-Account-Setup)** — create clients, sandbox vs live, the V1→V2 switch
-- **[SCA Flows](SCA-Flows)** — the chipTAN / Strong Customer Authentication state machines
-- **[Architecture](Architecture)** — how the feed maps onto native ERPNext accounting
-- **[Roadmap](Roadmap)** — phased plan
+- **[Installation](Installation.md)** — install into a bench and a site
+- **[Configuration](Configuration.md)** — finAPI Settings, finAPI User, environments
+- **[finAPI Account Setup](finAPI-Account-Setup.md)** — create clients, sandbox vs live, the V1→V2 switch
+- **[SCA Flows](SCA-Flows.md)** — the chipTAN / Strong Customer Authentication state machines
+- **[Architecture](Architecture.md)** — how the feed maps onto native ERPNext accounting
+- **[Roadmap](Roadmap.md)** — phased plan
 
 ## In one picture
 
@@ -31,9 +31,9 @@ for the German/EU market.
 
 finAPI reads what happened on your bank account (Account Information Service). It belongs to
 ERPNext's **Bank Transaction + Bank Reconciliation** surface — **not** the Payment Gateway
-(`payments` app), which is for letting customers pay you online. See [Architecture](Architecture).
+(`payments` app), which is for letting customers pay you online. See [Architecture](Architecture.md).
 
 ## Status
 
-Alpha / work in progress. The data model, core API client and docs are in place; the SCA import
-and scheduled sync are being built against the finAPI sandbox. See [Roadmap](Roadmap).
+Beta. Bank import with SCA, account mapping and the scheduled sync work and are verified against a
+production finAPI mandator. The finAPI-hosted WebForm 2.0 is not built yet. See [Roadmap](Roadmap.md).

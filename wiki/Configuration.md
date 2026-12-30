@@ -18,7 +18,7 @@ in `.env`, never in the repo.
 | Field | Meaning |
 |---|---|
 | **Default Environment** | Preselected for a new finAPI User, and what **Test Connection** falls back to. It restricts nothing — see below. |
-| **API Version** | `V2` (read-only). Your finAPI mandator must be scoped to V2 — see [finAPI Account Setup](finAPI-Account-Setup). |
+| **API Version** | `V2` (read-only). Your finAPI mandator must be scoped to V2 — see [finAPI Account Setup](finAPI-Account-Setup.md). |
 | **Sandbox Credentials** | Data Client ID/Secret + optional Admin Client ID/Secret for `sandbox.finapi.io` (free, for development). |
 | **Live Credentials** | The same four fields for `live.finapi.io` — your production contract. |
 | **Redirect URL** | WebForm 2.0 callback URL (must be whitelisted in the finAPI portal). |
@@ -89,7 +89,7 @@ adopts them (with their accounts) instead of forcing a second SCA consent.
 
 Otherwise create a **finAPI Bank Connection**, pick the finAPI User, hit **Search Bank** (the button
 sits in the form, right above *finAPI Bank Name*), save, and run **Import Connection (SCA)** — see
-[SCA Flows](SCA-Flows).
+[SCA Flows](SCA-Flows.md).
 
 > Search by the **BLZ from your IBAN**: big banks have dozens of near-identical directory entries.
 > Picking a result also corrects the *Banking Interface* to one the bank actually offers. On a
@@ -142,7 +142,7 @@ does that import.
 
 ### Consent
 
-PSD2 consent typically expires after **90 days** (`SCA Consent Expiry` on the connection; finAPI's
-own value is used when it reports one). A daily task warns the Accounts Managers beforehand and
+PSD2 consent expires after at most **180 days** (`SCA Consent Expiry` on the connection). finAPI's own
+date is used when it reports one; otherwise the app assumes 90 days. A daily task warns the Accounts Managers beforehand and
 flags an expired connection as `Update Required`. Renew with **Update Connection** — otherwise the
 sync stops delivering new transactions **silently**.

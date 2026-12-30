@@ -132,12 +132,9 @@ Native ERPNext then handles matching (incl. automatic & fuzzy party matching) an
 
 ## Why a separate, self-hosted app
 
-The dominant Frappe banking app routes bank access through a paid SaaS backend and does not let
-you bring your own aggregator credentials. `erpnext_finapi` is the **self-hosted, BYO-finAPI**
-alternative — you pay finAPI directly (sandbox free), and there is no middleman.
-
-> Concept/background (German): `docs/plans/2026-06-23-erpnext-finapi-banking-app.md` in the parent
-> project.
+`erpnext_finapi` is for those who
+want PSD2 access with their **own finAPI contract**: your server talks to finAPI directly, and you
+pay finAPI directly.
 
 ## Forward: ERPNext v16 unified bank-feed interface
 
@@ -152,4 +149,4 @@ This app already targets **v16** (Frappe 16.15 / ERPNext 16.14). `FinApiClient` 
 provider-shaped (call API → get transactions → map), so the sync layer is kept deliberately thin:
 today it writes `Bank Transaction` directly, and once the unified bank-feed hook lands it registers
 as a `finapi` provider with a small adapter. The Mint merge also reinforces the core rule here —
-**we never reimplement reconciliation**; we only supply the feed. See [Roadmap](Roadmap) Phase 5.
+**we never reimplement reconciliation**; we only supply the feed. See [Roadmap](Roadmap.md) Phase 5.

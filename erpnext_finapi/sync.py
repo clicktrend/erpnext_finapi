@@ -637,7 +637,7 @@ def check_consent_expiry() -> list[str]:
 				)
 			),
 			message=_(
-				"PSD2 requires renewed strong authentication every 90 days. "
+				"PSD2 requires renewed strong authentication at regular intervals. "
 				"Open the bank connection and run 'Update connection' — without it the "
 				"transaction sync stops delivering new transactions."
 			),

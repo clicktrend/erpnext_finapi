@@ -4,7 +4,9 @@
 
 > ⚠️ **Status: Beta.** The feed is complete and works: SCA bank import, account mapping, and the two-stage scheduled sync into native `Bank Transaction`s. It is verified against a **production** finAPI mandator: live SCA import of a German savings bank with a real chipTAN, real transactions, no duplicates on re-run. Still open: the finAPI-hosted **WebForm 2.0** flow (blocked on finAPI enabling the product). See [ROADMAP.md](ROADMAP.md).
 >
-> The direct SCA flow accepts PIN/TAN **on your own server** (transient, cache-only, never stored). That is a deliberate self-hosted trade-off — read [SCA Flows](wiki/SCA-Flows.md) before using it in production.
+> The direct SCA flow accepts PIN/TAN **on your own server** (transient, cache-only, never written to the database) and asks finAPI to store the login so that scheduled updates work. That is a deliberate self-hosted trade-off — read [SCA Flows](wiki/SCA-Flows.md) before using it in production.
+>
+> ⚠️ **Check your finAPI contract first.** finAPI documents the import without its Web Form as [for licensed customers only](https://documentation.finapi.io/access/licensed-vs-unlicensed). The Web Form is not built into this app yet, so ask finAPI whether your contract covers the direct flow before you plan a live setup.
 
 ---
 
@@ -33,20 +35,9 @@ finAPI is an **Account Information Service (AIS)** — it *reads* what happened 
 
 ## Why this app exists
 
-The well-known [ALYF Banking](https://github.com/alyf-de/banking) app is excellent but is, at its core, a **SaaS client**: bank access (Klarna Kosma / EBICS) is routed through ALYF's own hosted backend on a paid per-account subscription, and you **cannot bring your own aggregator credentials**.
+If you run ERPNext and already have (or want) a finAPI contract, this app connects the two. Your server talks to finAPI directly, and you pay finAPI directly.
 
-`erpnext_finapi` fills the gap: a **self-hosted, bring-your-own-finAPI-contract** connector. No middleman, no per-account SaaS fee — you pay finAPI directly (and finAPI's **sandbox is free**, so the community can test without a contract).
-
-| | ALYF Banking | **erpnext_finapi** |
-|---|---|---|
-| Aggregator | Klarna Kosma + EBICS | **finAPI Access V2** |
-| Credentials | ALYF holds the licence, you rent | **BYO** — your own finAPI mandator |
-| Hosting | SaaS proxy (`banking.alyf.de`) required | **self-hosted**, direct to finAPI |
-| Recurring cost | ALYF subscription per account/month | only your finAPI contract (**sandbox free**) |
-| Reconciliation | own tool (free) | **native** ERPNext (+ optionally ALYF's free tool) |
-| Licence | GPL-3.0 | GPL-3.0 |
-
-> **Honest note:** finAPI/PSD2 connections require fresh **SCA consent every 90 days**. ALYF's EBICS path does not. For pure corporate always-on use, EBICS is technically nicer. We use finAPI because it's a clean BYO-contract path and an open, self-hosted alternative. EBICS may be added as a second provider later (see roadmap).
+> **Good to know:** PSD2 access has to be re-confirmed with a TAN regularly, **at the latest every 180 days**. finAPI is a party in between: it sees your transactions and, for unattended updates, stores your banking login.
 
 ## Features
 
@@ -60,18 +51,18 @@ The well-known [ALYF Banking](https://github.com/alyf-de/banking) app is excelle
     silently freezes on the snapshot taken at import time
 - 🏦 Maps finAPI accounts to native ERPNext **Bank Account** (by IBAN or by hand)
 - 🔎 **Discovers connections** your finAPI user already has — no second SCA consent
-- ⏰ **90-day consent watchdog** — warns before PSD2 consent lapses instead of failing silently
+- ⏰ **Consent watchdog** — warns before PSD2 consent lapses instead of failing silently
 - 🔐 Credentials in **encrypted** DocType fields (never in the repo, never in `.env`)
 - 🧭 Own **Desk app tile + workspace** (`/app/finapi`), visible to System Manager / Accounts Manager
-- 🧪 **Sandbox-first** — develop and test without a live finAPI contract
+- 🧪 **Sandbox and live side by side** — separate credentials per environment. We verified the app against a live contract; an end-to-end run against the finAPI sandbox is still open
 - ♻️ Reuses ERPNext-native **Bank Reconciliation Tool**
 - 🧮 Hands every new batch to ERPNext's own **Bank Transaction Rules** (v16+) right after the sync,
   like the built-in statement import does — the rules only classify, a person still confirms
 
 ## Requirements
 
-- [Frappe](https://github.com/frappe/frappe) v15+ — **developed and tested on v16**
-- [ERPNext](https://github.com/frappe/erpnext) v15+ — **developed and tested on v16** (provides `Bank`, `Bank Account`, `Bank Transaction`, Bank Reconciliation Tool)
+- [Frappe](https://github.com/frappe/frappe) **v16**
+- [ERPNext](https://github.com/frappe/erpnext) **v16** (provides `Bank`, `Bank Account`, `Bank Transaction`, Bank Reconciliation Tool)
 - A finAPI Access account — [sandbox is free](https://finapi.io/), live needs a contract
 
 ## Installation
@@ -104,7 +95,7 @@ See the [Wiki](wiki/Home.md) for the full setup, configuration, and architecture
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). Reusing ERPNext (GPL-3.0) and compatible with ALYF's free reconciliation tool.
+[GPL-3.0-or-later](LICENSE).
 
 ## Disclaimer
 
