@@ -37,15 +37,7 @@ frappe.ui.form.on("finAPI User", {
 		}
 
 		// Without a password there is no user token, so finAPI would refuse the call.
-		if (frm.doc.setup_status === "External") {
-			frm.set_intro(
-				__(
-					"This user belongs to another system on the same finAPI contract. To use it here, enter its password and a company."
-				),
-				"blue"
-			);
-			return;
-		}
+		if (frm.doc.setup_status === "External") return;
 
 		// An existing finAPI user usually already owns its connections — adopting them
 		// avoids a pointless second SCA consent.
@@ -101,7 +93,16 @@ async function show_environment_hint(frm) {
 	if (!configured || !frm.doc.environment) return;
 
 	if (configured.includes(frm.doc.environment)) {
-		frm.dashboard.clear_headline();
+		if (frm.doc.setup_status === "External") {
+			frm.dashboard.set_headline_alert(
+				__(
+					"This user belongs to another system on the same finAPI contract. To use it here, enter its password and a company."
+				),
+				"blue"
+			);
+		} else {
+			frm.dashboard.clear_headline();
+		}
 		return;
 	}
 
