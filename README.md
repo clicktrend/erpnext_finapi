@@ -2,7 +2,7 @@
 
 **Self-hosted [finAPI](https://www.finapi.io/) bank-account integration for ERPNext — bring your own finAPI contract, sync transactions, reconcile natively.**
 
-> ⚠️ **Status: Beta.** The feed is complete and works: SCA bank import, account mapping, and the two-stage scheduled sync into native `Bank Transaction`s. The read and write path is verified against a **production** finAPI mandator (real connection, real transactions, no duplicates on re-run). Still open: the finAPI-hosted **WebForm 2.0** flow (blocked on finAPI enabling the product) and a live SCA import with a real TAN. See [ROADMAP.md](ROADMAP.md).
+> ⚠️ **Status: Beta.** The feed is complete and works: SCA bank import, account mapping, and the two-stage scheduled sync into native `Bank Transaction`s. It is verified against a **production** finAPI mandator: live SCA import of a German savings bank with a real chipTAN, real transactions, no duplicates on re-run. Still open: the finAPI-hosted **WebForm 2.0** flow (blocked on finAPI enabling the product). See [ROADMAP.md](ROADMAP.md).
 >
 > The direct SCA flow accepts PIN/TAN **on your own server** (transient, cache-only, never stored). That is a deliberate self-hosted trade-off — read [SCA Flows](wiki/SCA-Flows.md) before using it in production.
 

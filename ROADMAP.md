@@ -45,7 +45,7 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 - ⬜ Live mandator support; redirect-URL whitelisting
 - ✅ Live-verified read path (data-client token, user token, connections, accounts, paged
   transaction read) against a production mandator
-- ⬜ Live SCA import against a real bank (interactive, real TAN)
+- ✅ Live SCA import against a real bank (interactive, real chipTAN)
 
 > WebForm 2.0 stays blocked on finAPI enabling the product for the mandator (`403 Access Denied`).
 > The client method exists; only the Frappe-side callback is missing.
