@@ -274,6 +274,51 @@ class FinApiClient:
 		return self._request("POST", c.EP_USERS, token=token, json=payload)
 
 	# ------------------------------------------------------------------ #
+	# Mandator users (admin client)
+	# ------------------------------------------------------------------ #
+
+	def list_mandator_users(self, *, max_pages: int = 100) -> list[dict]:
+		"""Every user of the mandator, following finAPI's paging. Read-only.
+
+		Includes users created by other systems on the same contract, and users already
+		deleted at finAPI: those carry a ``deletionDate`` and a masked ``userId``
+		(``kXXXXy``), so they can never be matched to a record.
+
+		An incomplete list raises instead of being returned: callers conclude from a
+		missing user that it is gone.
+		"""
+		token = self.authenticate_admin_client()
+		users: list[dict] = []
+		for page in range(1, max_pages + 1):
+			body = self._request(
+				"GET",
+				c.EP_MANDATOR_USERS,
+				token=token,
+				params={"page": page, "perPage": c.MAX_PER_PAGE},
+			)
+			batch = body.get("users")
+			if not isinstance(batch, list) or not all(isinstance(u, dict) and u.get("userId") for u in batch):
+				raise FinApiError(
+					"finAPI user list response is missing a valid 'users' list",
+					status_code=200,
+					response_body=body,
+				)
+			users.extend(batch)
+
+			try:
+				page_count = int(body["paging"]["pageCount"])
+			except (KeyError, TypeError, ValueError) as exc:
+				raise FinApiError(
+					"finAPI user list response has no valid 'pageCount'",
+					status_code=200,
+					response_body=body,
+				) from exc
+			if page >= page_count:
+				return users
+
+		raise FinApiError(f"finAPI user list has more than {max_pages} pages")
+
+	# ------------------------------------------------------------------ #
 	# Banks (user or data token)
 	# ------------------------------------------------------------------ #
 

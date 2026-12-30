@@ -39,6 +39,7 @@ erpnext_finapi/
 │   ├── exceptions.py            FinApiError, FinApiAuthError, ScaChallengeRequired
 │   ├── client.py                FinApiClient — roles, tokens, 510 multi-step, transactions
 │   └── mapping.py               finAPI transaction → Bank Transaction fields
+├── user_sync.py                 mandator users → finAPI User (read-only, admin client)
 ├── session.py                   user token per finAPI User (+ Sandbox/Live guard)
 ├── sca.py                       server-side SCA state machine (import & re-consent)
 ├── sync.py                      two-stage sync, dedup, Sync Log, consent watchdog

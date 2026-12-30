@@ -9,6 +9,7 @@ from frappe.model.document import Document
 
 from erpnext_finapi import sca as sca_flow
 from erpnext_finapi import sync as sync_engine
+from erpnext_finapi import user_sync
 from erpnext_finapi.finapi import constants as c
 from erpnext_finapi.session import get_user_session, psu_headers
 
@@ -36,9 +37,17 @@ class finAPIBankConnection(Document):
 			sca_flow.stamp_integration_id(row.bank_account, str(row.finapi_account_id), row.iban)
 			sca_flow.backfill_iban(row.bank_account, row.iban)
 
+		# The user list shows which users have a connection here, also after a switch.
+		before = self.get_doc_before_save()
+		for user in {self.finapi_user, before.finapi_user if before else None}:
+			user_sync.refresh_setup_status(user)
+
 	def on_trash(self):
 		# Never leave in-flight login credentials behind in the cache.
 		sca_flow.clear_session(self.name)
+
+	def after_delete(self):
+		user_sync.refresh_setup_status(self.finapi_user)
 
 
 def _load_credentials(login_credentials) -> list[dict]:

@@ -6,15 +6,31 @@ from frappe import _
 from frappe.model.document import Document
 
 from erpnext_finapi import sca as sca_flow
+from erpnext_finapi import user_sync
 from erpnext_finapi.erpnext_finapi.doctype.finapi_settings.finapi_settings import get_client
 from erpnext_finapi.session import get_user_session
 
 
 class finAPIUser(Document):
+	def validate(self):
+		# A user found at finAPI may belong to another system, and then no company here is
+		# right. As soon as this site is to work with it, there has to be one.
+		if not self.company and (self.finapi_password or not self.is_registered):
+			frappe.throw(_("Please set a Company for finAPI User {0}.").format(self.finapi_username))
+		self.setup_status = user_sync.setup_status(self)
+
 	def on_update(self):
 		from erpnext_finapi import sync
 
 		sync.reset_error_retries(finapi_user=self.name)
+
+
+@frappe.whitelist(methods=["POST"])
+def sync_with_finapi() -> dict:
+	"""List button: bring in every user of the mandator. Reads from finAPI, changes nothing there."""
+	if not (frappe.has_permission("finAPI User", "create") and frappe.has_permission("finAPI User", "write")):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	return user_sync.sync_users()
 
 
 @frappe.whitelist()

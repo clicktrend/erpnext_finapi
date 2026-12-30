@@ -11,9 +11,17 @@
   "column_break_main",
   "finapi_user_id",
   "is_registered",
+  "setup_status",
+  "used_by",
   "section_credentials",
   "finapi_username",
-  "finapi_password"
+  "finapi_password",
+  "section_remote",
+  "remote_status",
+  "remote_connection_count",
+  "column_break_remote",
+  "last_active_on",
+  "last_synced_on"
  ],
  "fields": [
   {
@@ -22,7 +30,8 @@
    "in_list_view": 1,
    "label": "Company",
    "options": "Company",
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.finapi_password || !doc.is_registered",
+   "description": "Not needed for a user that belongs to another system."
   },
   {
    "default": "Sandbox",
@@ -41,7 +50,6 @@
   {
    "fieldname": "finapi_user_id",
    "fieldtype": "Data",
-   "in_list_view": 1,
    "label": "finAPI User ID",
    "read_only": 1,
    "description": "Assigned by finAPI on registration."
@@ -52,6 +60,24 @@
    "fieldtype": "Check",
    "label": "Registered at finAPI",
    "read_only": 1
+  },
+  {
+   "fieldname": "setup_status",
+   "fieldtype": "Select",
+   "label": "In This Setup",
+   "options": "\nConnected\nCredentials Only\nExternal",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Connected: a bank connection is set up here. Credentials Only: password stored, no connection yet. External: belongs to another system on the same finAPI contract."
+  },
+  {
+   "fieldname": "used_by",
+   "fieldtype": "Data",
+   "label": "Used By",
+   "in_list_view": 1,
+   "description": "Free text. finAPI does not say which system a user belongs to."
   },
   {
    "fieldname": "section_credentials",
@@ -70,10 +96,51 @@
    "fieldname": "finapi_password",
    "fieldtype": "Password",
    "label": "finAPI Password"
+  },
+  {
+   "fieldname": "section_remote",
+   "fieldtype": "Section Break",
+   "label": "At finAPI"
+  },
+  {
+   "fieldname": "remote_status",
+   "fieldtype": "Select",
+   "label": "Status at finAPI",
+   "options": "\nActive\nLocked\nNot Found",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "remote_connection_count",
+   "fieldtype": "Int",
+   "label": "Connections at finAPI",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "description": "Counted by finAPI, whichever system uses them."
+  },
+  {
+   "fieldname": "column_break_remote",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_active_on",
+   "fieldtype": "Date",
+   "label": "Last Active",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "last_synced_on",
+   "fieldtype": "Datetime",
+   "label": "Last Synced with finAPI",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "links": [],
- "modified": "2026-06-23 10:00:00.000000",
+ "modified": "2026-12-30 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI User",

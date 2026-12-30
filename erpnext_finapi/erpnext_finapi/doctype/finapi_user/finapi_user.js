@@ -36,6 +36,17 @@ frappe.ui.form.on("finAPI User", {
 			});
 		}
 
+		// Without a password there is no user token, so finAPI would refuse the call.
+		if (frm.doc.setup_status === "External") {
+			frm.set_intro(
+				__(
+					"This user belongs to another system on the same finAPI contract. To use it here, enter its password and a company."
+				),
+				"blue"
+			);
+			return;
+		}
+
 		// An existing finAPI user usually already owns its connections — adopting them
 		// avoids a pointless second SCA consent.
 		frm.add_custom_button(__("Discover Bank Connections"), () =>

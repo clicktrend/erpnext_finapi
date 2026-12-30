@@ -478,3 +478,49 @@ class TestPsuMetadata(unittest.TestCase):
 		client.import_bank_connection(token=token, bank_id=1, psu_headers=PSU_HEADERS)
 
 		self.assertEqual(session.last["headers"]["PSU-IP-Address"], "203.0.113.7")
+
+
+class TestMandatorUsers(unittest.TestCase):
+	def make(self, *pages):
+		session = FakeSession([TOKEN_RESPONSE, *(FakeResponse(200, body) for body in pages)])
+		client = FinApiClient(
+			environment="Live",
+			data_client_id="data",
+			data_client_secret="data-secret",
+			admin_client_id="admin",
+			admin_client_secret="admin-secret",
+			session=session,
+		)
+		return client, session
+
+	def test_uses_the_admin_client_and_follows_paging(self):
+		client, session = self.make(
+			{"users": [{"userId": "a"}], "paging": {"pageCount": 2}},
+			{"users": [{"userId": "b"}], "paging": {"pageCount": 2}},
+		)
+
+		self.assertEqual([u["userId"] for u in client.list_mandator_users()], ["a", "b"])
+		self.assertEqual(session.requests[0]["data"]["client_id"], "admin")
+		self.assertTrue(session.last["url"].endswith("/api/v2/mandatorAdmin/getUserList"))
+		self.assertEqual([r["method"] for r in session.requests[1:]], ["GET", "GET"])
+		self.assertEqual([r["params"]["page"] for r in session.requests[1:]], [1, 2])
+
+	def test_an_incomplete_list_raises(self):
+		# Callers mark users as gone when they are missing, so a partial list must not pass.
+		for body in ({}, {"users": [{"userId": "a"}]}, {"users": [{}], "paging": {"pageCount": 1}}):
+			client, _ = self.make(body)
+			with self.subTest(body=body), self.assertRaises(FinApiError):
+				client.list_mandator_users()
+
+	def test_too_many_pages_raise(self):
+		page = {"users": [{"userId": "a"}], "paging": {"pageCount": 3}}
+		client, _ = self.make(page, page)
+		with self.assertRaises(FinApiError):
+			client.list_mandator_users(max_pages=2)
+
+	def test_missing_admin_client_is_reported(self):
+		client = FinApiClient(
+			environment="Live", data_client_id="d", data_client_secret="s", session=FakeSession()
+		)
+		with self.assertRaises(FinApiAuthError):
+			client.list_mandator_users()

@@ -62,6 +62,26 @@ user pools).
 
 This user owns the bank connections and is used for the password-grant **user token**.
 
+### Sync with finAPI
+
+Several systems can share one finAPI contract, each with its own users. **Sync with finAPI** on the
+finAPI User list brings all of them in, for every environment that has an **admin client**
+configured. It only reads; nothing is changed or deleted at finAPI.
+
+| Field | Meaning |
+|---|---|
+| **In This Setup** | *Connected*: a bank connection is set up here. *Credentials Only*: password stored, no connection yet. *External*: belongs to another system. |
+| **Connections at finAPI** | Counted by finAPI, whichever system uses them. |
+| **Status at finAPI** | *Active*, *Locked*, or *Not Found* when a registered user no longer exists there. |
+| **Used By** | Free text, never touched by the sync. finAPI does not say which system a user belongs to. |
+
+- Company, password and *Used By* of existing records are left alone.
+- An *External* user needs no company. Enter its password and a company to use it here.
+- Users already deleted at finAPI are skipped: finAPI masks their ids.
+- The username is unique across Sandbox and Live. If the other environment already has a record of
+  that name, the sync reports it and skips the user.
+- Deleting a finAPI User in ERPNext does not delete it at finAPI. The next sync brings it back.
+
 ## 3. Bank Connection
 
 **Already have connections at finAPI?** Run **Discover Bank Connections** on the finAPI User. It
