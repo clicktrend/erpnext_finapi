@@ -170,7 +170,7 @@ class TestUserSync(IntegrationTestCase):
 
 	def test_a_new_draft_needs_a_company(self):
 		with self.assertRaises(frappe.ValidationError):
-			self.make_user("draft", company=None)
+			self.make_user("draft", company="")
 
 	def test_unprivileged_caller_is_refused_before_finapi_is_asked(self):
 		frappe.set_user("Guest")

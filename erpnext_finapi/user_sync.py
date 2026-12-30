@@ -118,8 +118,9 @@ def _apply(environment: str, remote_users: list[dict]) -> dict:
 			result["conflicts"].append(user_id)
 		else:
 			doc = frappe.new_doc("finAPI User")
-			# new_doc fills in the default company, but this user may belong to another system.
-			doc.update({"environment": environment, "finapi_username": user_id, "company": None, **values})
+			# This user may belong to another system. Empty string, not None: insert() fills
+			# a None with the site's default company.
+			doc.update({"environment": environment, "finapi_username": user_id, "company": "", **values})
 			doc.insert()
 			result["created"].append(doc.name)
 
