@@ -21,6 +21,7 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 - ✅ Accounts mapped to native `Bank Account` (by IBAN, or by hand) incl. `integration_id`
 - ✅ **Discover Bank Connections** — adopt connections the finAPI user already owns
   instead of forcing a second consent
+- ✅ **Sync with finAPI** on the user list — every user of the mandator, and whether it is set up here
 
 ## Phase 2 — Sync & reconciliation ✅
 

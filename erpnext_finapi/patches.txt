@@ -4,3 +4,4 @@
 [post_model_sync]
 # Patches that run after DocType schema sync.
 erpnext_finapi.patches.v0_0_3.split_client_credentials_per_environment
+erpnext_finapi.patches.v0_0_4.set_finapi_user_setup_status

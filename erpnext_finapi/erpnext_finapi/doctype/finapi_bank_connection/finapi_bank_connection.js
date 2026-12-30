@@ -5,6 +5,13 @@ const METHOD =
 	"erpnext_finapi.erpnext_finapi.doctype.finapi_bank_connection.finapi_bank_connection.";
 
 frappe.ui.form.on("finAPI Bank Connection", {
+	setup(frm) {
+		// Users of other systems have no password here, so nothing can be read with them.
+		frm.set_query("finapi_user", () => ({
+			filters: { setup_status: ["in", ["Connected", "Credentials Only"]] },
+		}));
+	},
+
 	// The search sits in the form, right above the fields it fills in, rather than in
 	// the toolbar: it is a step of filling this section out, not an action on the
 	// finished document — and on an unsaved draft the toolbar is not where you look.

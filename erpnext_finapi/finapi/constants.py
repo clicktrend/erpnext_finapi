@@ -50,6 +50,8 @@ EP_ACCOUNTS = "/api/v2/accounts"
 EP_TRANSACTIONS = "/api/v2/transactions"
 EP_WEBFORM_BANK_IMPORT = "/api/webForms/bankConnectionImport"
 EP_WEBFORM = "/api/webForms/{web_form_id}"
+# Admin client only: every user of the mandator, whichever system created it.
+EP_MANDATOR_USERS = "/api/v2/mandatorAdmin/getUserList"
 # V1 endpoint, used by the admin client only, to flip mandator scope to V2.
 EP_MANDATOR_SWITCH_VERSION = "/api/v1/mandatorAdmin/switchApiVersion"
 
