@@ -71,7 +71,7 @@ configured. It only reads; nothing is changed or deleted at finAPI.
 | Field | Meaning |
 |---|---|
 | **In This Setup** | *Connected*: a bank connection is set up here. *Credentials Only*: password stored, no connection yet. *External*: belongs to another system. |
-| **Connections at finAPI** | Counted by finAPI, whichever system uses them. |
+| **Connections** | Counted by finAPI, whichever system uses them. |
 | **Status at finAPI** | *Active*, *Locked*, or *Not Found* when a registered user no longer exists there. |
 | **Used By** | Free text, never touched by the sync. finAPI does not say which system a user belongs to. |
 

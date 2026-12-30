@@ -6,6 +6,7 @@
 from unittest.mock import MagicMock, patch
 
 import frappe
+import requests
 
 try:
 	from frappe.tests import IntegrationTestCase
@@ -154,6 +155,21 @@ class TestUserSync(IntegrationTestCase):
 		result = self.sync(Sandbox=FinApiError("no admin client"), Live=[remote("a")])
 		self.assertEqual(result["Sandbox"]["error"], "no admin client")
 		self.assertEqual(result["Live"]["created"], ["a"])
+
+	def test_missing_secret_and_network_error_stay_within_their_environment(self):
+		def get_client(environment):
+			if environment == "Sandbox":
+				frappe.throw("no secret")
+			client = MagicMock()
+			client.list_mandator_users.side_effect = requests.ConnectionError("offline")
+			return client
+
+		with (
+			patch.object(user_sync, "configured_environments", return_value=["Sandbox", "Live"]),
+			patch.object(user_sync, "get_client", side_effect=get_client),
+		):
+			results = sync_with_finapi()["results"]
+		self.assertEqual([r["error"] for r in results], ["no secret", "offline"])
 
 	def test_using_an_external_user_needs_a_company(self):
 		self.sync(Live=[remote("other-system")])

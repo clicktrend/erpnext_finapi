@@ -13,6 +13,7 @@ One-way: nothing in this module writes to finAPI.
 from __future__ import annotations
 
 import frappe
+import requests
 from frappe import _
 from frappe.utils import now_datetime
 
@@ -71,7 +72,13 @@ def sync_users() -> dict:
 	for environment in environments:
 		try:
 			remote_users = get_client(environment).list_mandator_users()
-		except FinApiError as e:
+		except (FinApiError, requests.RequestException) as e:
+			results.append({"environment": environment, "error": str(e)})
+			continue
+		except frappe.ValidationError as e:
+			# get_client() throws on a missing secret. Reported with the results, so the
+			# message must not pop up a second time.
+			frappe.clear_last_message()
 			results.append({"environment": environment, "error": str(e)})
 			continue
 		results.append({"environment": environment, **_apply(environment, remote_users)})

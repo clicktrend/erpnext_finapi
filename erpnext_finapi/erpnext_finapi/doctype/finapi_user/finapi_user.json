@@ -113,7 +113,7 @@
   {
    "fieldname": "remote_connection_count",
    "fieldtype": "Int",
-   "label": "Connections at finAPI",
+   "label": "Connections",
    "read_only": 1,
    "no_copy": 1,
    "in_list_view": 1,
@@ -140,7 +140,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-30 16:00:00.000000",
+ "modified": "2026-12-30 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI User",
