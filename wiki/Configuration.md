@@ -23,7 +23,7 @@ in `.env`, never in the repo.
 | **Live Credentials** | The same four fields for `live.finapi.io` — your production contract. |
 | **Redirect URL** | WebForm 2.0 callback URL (must be whitelisted in the finAPI portal). |
 | **Enable Scheduled Sync** | Master switch for the 4×/day sync. Leave it off until your accounts are linked. |
-| **Initial Sync (days)** | How far back the very first sync of a connection reads (default 90). |
+| **Initial Sync (days)** | How far back the first sync of each linked account reads (default 90). |
 | **Sync Overlap (days)** | Safety overlap re-read on every run (default 2). Duplicates are filtered by finAPI transaction id. |
 | **Consent Warning (days)** | How early to warn before the PSD2 consent expires (default 14). |
 
@@ -113,6 +113,9 @@ not an error.
   schedule; rejected credentials pause after 4 consecutive attempts until credentials/settings are
   saved or **Sync Now** succeeds; connections in `Update Required` wait for a person to renew consent.
 - **Manual:** **Sync Now** on the connection (queued in the background).
+- The run waits until finAPI has finished the download. If it failed for a linked account, or takes
+  too long, the log says **Partial** and names the reason; the next run tries again.
+- **Adjusting entries** that finAPI adds itself to make a balance add up are skipped and counted.
 - Each run writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
   status / error). *Fetched* is the sum of the other three counts.
 

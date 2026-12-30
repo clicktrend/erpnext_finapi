@@ -112,9 +112,15 @@ MAX_PER_PAGE = 500
 # updates (someone clicking a button) are not capped.
 PSD2_UNATTENDED_UPDATES_PER_DAY = 4
 
-# finAPI downloads freshly fetched transactions slightly asynchronously — a read in
-# the same run otherwise misses them.
-POST_UPDATE_SETTLE_SECONDS = 15
+# finAPI answers an update request before the download has finished. ``updateStatus`` of the
+# bank connection says when it is done (about 30 seconds in practice, more on a slow bank).
+DOWNLOAD_IN_PROGRESS = "IN_PROGRESS"
+DOWNLOAD_POLL_SECONDS = 5
+DOWNLOAD_TIMEOUT_SECONDS = 180
+
+# Results of a finished update: of the connection (``lastManualUpdate.result``) and per account.
+BANK_SERVER_REJECTION = "BANK_SERVER_REJECTION"
+ACCOUNT_DOWNLOAD_FAILED = "DOWNLOAD_FAILED"
 
 
 # --- HTTP ------------------------------------------------------------------

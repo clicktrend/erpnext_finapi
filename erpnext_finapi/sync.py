@@ -152,16 +152,16 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 		if update_bank and doc.finapi_connection_id:
 			updated = _update_bank_connection(doc, client=client, token=token, psu_headers=psu_headers)
 
-		if updated:
-			# finAPI stores freshly fetched transactions slightly asynchronously; reading
-			# immediately would miss them until the next run.
-			time.sleep(c.POST_UPDATE_SETTLE_SECONDS)
+		stale = _wait_for_download(doc, client=client, token=token) if updated else None
 
+		# Even after a failed download finAPI may hold something new, so read in any case.
 		warning = _import_transactions(doc, settings, client=client, token=token, counts=counts)
 		if counts["created"]:
 			run_bank_transaction_rules()
 
-		doc.db_set("last_sync", now_datetime(), update_modified=False)
+		# The cursor only moves when the data behind it is complete.
+		if not stale and not warning:
+			doc.db_set("last_sync", now_datetime(), update_modified=False)
 		if has_retry_column:
 			doc.db_set(AUTH_RETRY_FIELD, 0, update_modified=False)
 
@@ -173,6 +173,10 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 			log.status = "Partial"
 			log.error_message = doc.last_error or warning
+		elif stale:
+			doc.db_set("last_error", stale, update_modified=False)
+			log.status = "Partial"
+			log.error_message = stale
 		else:
 			doc.db_set("last_error", warning, update_modified=False)
 			log.status = "Success"
@@ -203,7 +207,7 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			title=_("finAPI sync failed for {0}").format(connection), message=frappe.get_traceback()
 		)
 	finally:
-		for key in ("fetched", "created", "known", "unclear"):
+		for key in ("fetched", "created", "known", "unclear", "skipped"):
 			log.set(f"transactions_{key}", counts[key])
 		log.sync_end = now_datetime()
 		log.insert(ignore_permissions=True)
@@ -215,6 +219,7 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 		"created": counts["created"],
 		"known": counts["known"],
 		"unclear": counts["unclear"],
+		"skipped": counts["skipped"],
 		"error": log.error_message,
 	}
 
@@ -253,6 +258,51 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 		return False
 
 
+def _wait_for_download(doc, *, client, token: str) -> str | None:
+	"""Wait until finAPI has the bank's data. Returns why it is not up to date, or None.
+
+	finAPI answers the update request while the download is still running. Reading too early
+	misses what is about to arrive, and a download that fails afterwards leaves the old data
+	in place. Neither raises an error on its own, so both have to be asked for.
+	"""
+	deadline = time.monotonic() + c.DOWNLOAD_TIMEOUT_SECONDS
+	while True:
+		connection = client.get_bank_connection(doc.finapi_connection_id, token=token)
+		if connection.get("updateStatus") != c.DOWNLOAD_IN_PROGRESS:
+			break
+		if time.monotonic() >= deadline:
+			return _("finAPI is still downloading from the bank. The next run picks up the rest.")
+		time.sleep(c.DOWNLOAD_POLL_SECONDS)
+
+	used = doc.interface or c.INTERFACE_XS2A
+	for interface in connection.get("interfaces") or []:
+		outcome = interface.get("lastManualUpdate") or {}
+		if interface.get("bankingInterface") != used or outcome.get("result") in (None, "OK"):
+			continue
+		raise FinApiError(
+			_("The bank update failed: {0}").format(outcome.get("errorMessage") or outcome["result"]),
+			# Counts towards the retry cap: repeating a rejected login can lock the bank access.
+			status_code=422 if outcome["result"] == c.BANK_SERVER_REJECTION else None,
+		)
+
+	# "OK" above only means that the login worked; each account has its own result.
+	linked = {str(row.finapi_account_id): row.bank_account for row in doc.accounts or [] if row.bank_account}
+	failed = [
+		linked[str(account.get("id"))]
+		for account in client.get_accounts(token=token)
+		if str(account.get("id")) in linked
+		and any(
+			i.get("bankingInterface") == used and i.get("status") == c.ACCOUNT_DOWNLOAD_FAILED
+			for i in account.get("interfaces") or []
+		)
+	]
+	if failed:
+		return _("finAPI could not download new transactions from the bank for: {0}").format(
+			", ".join(sorted(failed))
+		)
+	return None
+
+
 # --------------------------------------------------------------------------- #
 # Stage 2 — read finAPI and write native Bank Transactions
 # --------------------------------------------------------------------------- #
@@ -266,15 +316,19 @@ def _import_transactions(doc, settings, *, client, token: str, counts: Counter) 
 	if not accounts:
 		return _("No finAPI account is linked to an ERPNext Bank Account — nothing to import.")
 
-	transactions = client.get_transactions(
-		token=token,
-		account_ids=[int(a) for a in accounts if str(a).isdigit()],
-		min_import_date=_sync_since(doc, settings),
-	)
-	if not isinstance(transactions, list) or not all(
-		isinstance(t, dict) and t.get("id") not in (None, "") for t in transactions
-	):
-		raise FinApiError(_("finAPI did not return a valid transaction list."))
+	windows: dict[str, list[int]] = {}
+	for account_id, bank_account in accounts.items():
+		if account_id.isdigit():
+			windows.setdefault(_sync_since(doc, settings, bank_account), []).append(int(account_id))
+
+	transactions = []
+	for since, account_ids in windows.items():
+		page = client.get_transactions(token=token, account_ids=account_ids, min_import_date=since)
+		if not isinstance(page, list) or not all(
+			isinstance(t, dict) and t.get("id") not in (None, "") for t in page
+		):
+			raise FinApiError(_("finAPI did not return a valid transaction list."))
+		transactions.extend(page)
 
 	fetched = {}
 	for transaction in transactions:
@@ -379,6 +433,10 @@ def _sort_out(fetched: dict, bank_accounts: set, counts: Counter) -> tuple[dict,
 				counts["known"] += 1
 			continue
 		counts["fetched"] += 1
+		if transaction.get("isAdjustingEntry"):
+			# Invented by finAPI to make balance and transactions add up; the bank never booked it.
+			counts["skipped"] += 1
+			continue
 		if record and _live(record.bank_transaction):
 			counts["unclear" if record.status == "Open" else "known"] += 1
 			continue
@@ -501,14 +559,17 @@ def save_match(match, **values) -> None:
 	match.save(ignore_permissions=True)
 
 
-def _sync_since(doc, settings) -> str:
+def _sync_since(doc, settings, bank_account: str) -> str:
 	"""The ``minImportDate`` cursor.
 
 	Filtering on finAPI's *import* date is what makes this incremental: a transaction the
 	bank booked days ago but only delivered today is still picked up. The overlap re-reads
 	a little on purpose — duplicates cost nothing, gaps are silent.
+
+	``last_sync`` belongs to the connection. An account linked later has never been read, which
+	its empty ``last_integration_date`` tells, and gets the full initial window.
 	"""
-	if doc.last_sync:
+	if doc.last_sync and frappe.db.get_value("Bank Account", bank_account, "last_integration_date"):
 		overlap = int(settings.sync_overlap_days or 2)
 		return str(getdate(add_days(doc.last_sync, -overlap)))
 

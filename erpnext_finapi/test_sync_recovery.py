@@ -18,10 +18,10 @@ import threading
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import frappe
-from frappe.utils import add_days, flt, now_datetime
+from frappe.utils import add_days, flt, now_datetime, today
 
 try:
 	from frappe.tests import IntegrationTestCase
@@ -161,7 +161,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		host_patch.start()
 		self.addCleanup(host_patch.stop)
 
-		settle_patch = patch.object(c, "POST_UPDATE_SETTLE_SECONDS", 0)
+		settle_patch = patch.object(c, "DOWNLOAD_POLL_SECONDS", 0)
 		settle_patch.start()
 		self.addCleanup(settle_patch.stop)
 
@@ -1003,3 +1003,150 @@ class TestSyncRecovery(IntegrationTestCase):
 				Decimal("0.00"),
 			)
 			self.assertEqual(actual_net, sum(delivered.values(), Decimal("0.00")))
+
+	# -- The download itself: finished, failed, or still running ------------- #
+
+	def _finapi_state(self, connection: str, account_id: int, *, result="OK", account_status="UPDATED"):
+		"""Let finAPI report how the last download went."""
+		remote_id = frappe.db.get_value("finAPI Bank Connection", connection, "finapi_connection_id")
+		self.server.routes[f"{c.EP_BANK_CONNECTIONS}/{remote_id}"] = (
+			200,
+			{
+				"updateStatus": "READY",
+				"interfaces": [{"bankingInterface": "XS2A", "lastManualUpdate": {"result": result}}],
+			},
+		)
+		self.server.routes[c.EP_ACCOUNTS] = (
+			200,
+			{
+				"accounts": [
+					{
+						"id": account_id,
+						"interfaces": [{"bankingInterface": "XS2A", "status": account_status}],
+					}
+				]
+			},
+		)
+		return f"{c.EP_BANK_CONNECTIONS}/{remote_id}"
+
+	def _value(self, connection: str, field: str):
+		return frappe.db.get_value("finAPI Bank Connection", connection, field)
+
+	def test_waits_until_the_download_has_finished(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		path = self._finapi_state(connection, account_id)
+		ready = self.server.routes[path]
+		self.server.routes[path] = [(200, {"updateStatus": "IN_PROGRESS"})] * 2 + [ready]
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+
+		(result,) = tasks.sync_all_bank_connections()
+
+		self.assertEqual(result["status"], "Success")
+		paths = [r["path"] for r in self.server.requests]
+		self.assertEqual(paths.count(path), 3)
+		self.assertGreater(paths.index(c.EP_TRANSACTIONS), max(i for i, p in enumerate(paths) if p == path))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_a_download_that_never_ends_is_not_a_success(self):
+		connection, _, account_id, _ = self._make_connection()
+		path = self._finapi_state(connection, account_id)
+		self.server.routes[path] = (200, {"updateStatus": "IN_PROGRESS"})
+
+		with patch.object(c, "DOWNLOAD_TIMEOUT_SECONDS", 0):
+			(result,) = tasks.sync_all_bank_connections()
+
+		self.assertEqual(result["status"], "Partial")
+		self.assertIsNone(self._value(connection, "last_sync"))
+
+	def test_failed_account_download_is_reported_and_retried(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self._finapi_state(connection, account_id, account_status="DOWNLOAD_FAILED")
+		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
+
+		(result,) = tasks.sync_all_bank_connections()
+
+		self.assertEqual(result["status"], "Partial")
+		self.assertIn(bank_account, result["error"])
+		self.assertEqual(result["created"], 1)
+		self.assertIsNone(self._value(connection, "last_sync"))
+		self.assertEqual(self._value(connection, "status"), "Connected")
+		self.assertIn(bank_account, self._value(connection, "last_error"))
+
+		self._finapi_state(connection, account_id)
+		(result,) = tasks.sync_all_bank_connections()
+		self.assertEqual(result["status"], "Success")
+		self.assertIsNone(self._value(connection, "last_error"))
+		self.assertIsNotNone(self._value(connection, "last_sync"))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+
+	def test_failed_download_of_an_unlinked_account_does_not_matter(self):
+		connection, _, _, _ = self._make_connection()
+		self._finapi_state(connection, next(ids), account_status="DOWNLOAD_FAILED")
+		(result,) = tasks.sync_all_bank_connections()
+		self.assertEqual(result["status"], "Success")
+
+	def test_login_rejected_during_the_download_is_capped(self):
+		connection, _, account_id, _ = self._make_connection()
+		self._finapi_state(connection, account_id, result="BANK_SERVER_REJECTION")
+		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 3):
+			tasks.sync_all_bank_connections()
+		updates = [r for r in self.server.requests if r["path"] == c.EP_BANK_CONNECTIONS_UPDATE]
+		self.assertEqual(len(updates), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
+		self.assertEqual(self._value(connection, "status"), "Error")
+
+	def test_technical_failure_of_the_download_keeps_retrying(self):
+		connection, _, account_id, _ = self._make_connection()
+		self._finapi_state(connection, account_id, result="INTERNAL_SERVER_ERROR")
+		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 2):
+			(result,) = tasks.sync_all_bank_connections()
+			self.assertEqual(result["status"], "Error")
+		self.assertIsNone(self._value(connection, "last_sync"))
+
+	# -- How far back an account is read ------------------------------------- #
+
+	def _windows(self) -> dict:
+		"""``{finAPI account id: minImportDate}`` of the transaction reads so far."""
+		reads = [parse_qs(r["query"]) for r in self.server.requests if r["path"] == c.EP_TRANSACTIONS]
+		return {i: q["minImportDate"][0] for q in reads for i in q["accountIds"][0].split(",")}
+
+	def test_a_run_before_any_account_is_linked_does_not_use_up_the_initial_window(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		doc = frappe.get_doc("finAPI Bank Connection", connection)
+		doc.accounts[0].db_set("bank_account", None)
+		tasks.sync_all_bank_connections()
+		self.assertIsNone(self._value(connection, "last_sync"))
+
+		doc.accounts[0].db_set("bank_account", bank_account)
+		tasks.sync_all_bank_connections()
+		self.assertEqual(self._windows()[str(account_id)], str(add_days(today(), -90)))
+
+	def test_an_account_linked_later_is_read_from_the_start(self):
+		connection, _, account_id, _ = self._make_connection()
+		_, later_account, later_id, _ = self._make_connection(sync_enabled=0)
+		tasks.sync_all_bank_connections()
+
+		doc = frappe.get_doc("finAPI Bank Connection", connection)
+		doc.append("accounts", {"finapi_account_id": str(later_id), "bank_account": later_account})
+		doc.save(ignore_permissions=True)
+		self.server.clear_requests()
+		tasks.sync_all_bank_connections()
+
+		windows = self._windows()
+		self.assertEqual(windows[str(later_id)], str(add_days(today(), -90)))
+		self.assertEqual(windows[str(account_id)], str(add_days(today(), -2)))
+
+	# -- Entries finAPI invents ---------------------------------------------- #
+
+	def test_adjusting_entries_are_not_booked(self):
+		connection, bank_account, account_id, _ = self._make_connection()
+		self.server.routes[c.EP_TRANSACTIONS] = (
+			200,
+			{"transactions": [self._tx(account_id), self._tx(account_id, 12.0, isAdjustingEntry=True)]},
+		)
+		(result,) = tasks.sync_all_bank_connections()
+		self.assertEqual((result["fetched"], result["created"], result["skipped"]), (2, 1, 1))
+		self.assertEqual(len(self._bank_rows(bank_account)), 1)
+		self.assertEqual(
+			frappe.get_all("finAPI Sync Log", {"bank_connection": connection}, pluck="transactions_skipped"),
+			[1],
+		)

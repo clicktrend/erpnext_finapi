@@ -14,6 +14,7 @@
   "transactions_created",
   "transactions_known",
   "transactions_unclear",
+  "transactions_skipped",
   "section_error",
   "error_message"
  ],
@@ -69,6 +70,12 @@
    "label": "Waiting for a Decision"
   },
   {
+   "description": "Adjusting entries that finAPI adds itself. The bank never booked them.",
+   "fieldname": "transactions_skipped",
+   "fieldtype": "Int",
+   "label": "Skipped"
+  },
+  {
    "fieldname": "section_error",
    "fieldtype": "Section Break",
    "label": "Error"
@@ -80,7 +87,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-24 10:00:00.000000",
+ "modified": "2026-12-30 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI Sync Log",
