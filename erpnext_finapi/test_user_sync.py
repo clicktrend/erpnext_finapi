@@ -164,6 +164,8 @@ class TestUserSync(IntegrationTestCase):
 		doc.finapi_password = "secret"
 		with self.assertRaises(frappe.ValidationError):
 			doc.save()
+		doc.reload()
+		doc.finapi_password = "secret"
 		doc.company = self.company
 		doc.save()
 		self.assertEqual(doc.setup_status, "Credentials Only")
