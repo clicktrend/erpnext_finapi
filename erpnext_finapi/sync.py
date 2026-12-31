@@ -3,7 +3,7 @@
 
 """Transaction sync: finAPI ──▶ native ``Bank Transaction``.
 
-**Every sync has two stages, and skipping the first one is the classic failure mode:**
+**There are two stages, and never running the first one is the classic failure mode:**
 
 	Stage 1  update_bank_connection()   finAPI ◀── bank   (fetch fresh data)
 	Stage 2  get_transactions()         us     ◀── finAPI (read what finAPI holds)
@@ -11,6 +11,11 @@
 Stage 2 alone never fails loudly — it just keeps returning the same snapshot taken at
 import time, so the sync reports "nothing new" forever while the account fills up. The
 predecessor system lost months to exactly this.
+
+Stage 1 is scarce: without a person present a bank is asked at most four times a day, whoever
+asks. So it runs only at the times set on a connection whose role is ``Master``, and never by a
+button. Stage 2 is free and runs at an interval, on every installation that shares the finAPI
+user. See :func:`enqueue_due` and :mod:`erpnext_finapi.finapi.schedule`.
 
 Everything downstream of ``Bank Transaction`` (matching, Payment Entries, clearing) is
 native ERPNext and deliberately not reimplemented here. The one thing we do after a run
@@ -30,8 +35,9 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt, get_datetime, getdate, now_datetime, today
 
+from erpnext_finapi import monitoring
 from erpnext_finapi.finapi import constants as c
-from erpnext_finapi.finapi import matching
+from erpnext_finapi.finapi import matching, schedule
 from erpnext_finapi.finapi.exceptions import FinApiError, ScaChallengeRequired
 from erpnext_finapi.finapi.mapping import (
 	TRANSACTION_ID_PREFIX,
@@ -39,7 +45,14 @@ from erpnext_finapi.finapi.mapping import (
 	parse_date,
 	transaction_id,
 )
+from erpnext_finapi.sca import explicit_consent_expiry
 from erpnext_finapi.session import get_user_session
+
+MASTER = "Master"
+READ_ONLY = "Read Only"
+DEFAULT_READ_INTERVAL = 60
+# After rejected credentials a read-only connection tries again this much later at the earliest.
+AUTH_RETRY_INTERVAL = 240
 
 MATCH = "finAPI Transaction Match"
 AUTH_RETRY_FIELD = "consecutive_auth_errors"
@@ -85,55 +98,115 @@ def reset_error_retries(*, finapi_user: str | None = None) -> None:
 		frappe.db.set_value("finAPI Bank Connection", name, AUTH_RETRY_FIELD, 0, update_modified=False)
 
 
-def sync_all_connections(update_bank: bool = True) -> list[dict]:
-	"""Sync every enabled connection that does not require human intervention. Used by the scheduler."""
-	settings = frappe.get_single("finAPI Settings")
-	if not settings.auto_sync:
-		return []
+def bank_key(connection) -> tuple:
+	"""What the limit of four a day is applied to.
 
-	fields = ["name", "status", "consent_expiry"]
-	if frappe.db.has_column("finAPI Bank Connection", AUTH_RETRY_FIELD):
-		fields.append(AUTH_RETRY_FIELD)
+	finAPI's documentation says "4 updates per day" and that the *bank* counts them, but not per
+	what. Two connections to one bank therefore share the four here, to be on the safe side.
+	"""
+	environment = frappe.db.get_value("finAPI User", connection.finapi_user, "environment")
+	return environment, connection.finapi_bank_id or connection.name
 
-	candidates = frappe.get_all(
-		"finAPI Bank Connection",
-		filters={"sync_enabled": 1, "status": ["in", ["Connected", "Error"]]},
-		fields=fields,
+
+def _bank_fetches_today(doc) -> int:
+	"""Fetches this installation has already made at the bank of ``doc`` today."""
+	key = bank_key(doc)
+	same_bank = [
+		row.name
+		for row in frappe.get_all("finAPI Bank Connection", fields=["name", "finapi_user", "finapi_bank_id"])
+		if bank_key(row) == key
+	]
+	return frappe.db.count(
+		"finAPI Sync Log",
+		{"bank_connection": ["in", same_bank], "bank_fetch": 1, "sync_start": [">=", today()]},
 	)
 
-	results = []
-	for row in candidates:
-		if _consent_expired(row.consent_expiry):
-			frappe.db.set_value(
-				"finAPI Bank Connection",
-				row.name,
-				{
-					"status": "Update Required",
-					"last_error": _("PSD2 consent has expired. Run 'Update connection' manually."),
-				},
-				update_modified=False,
-			)
+
+def enqueue_due() -> list[str]:
+	"""Queue every connection whose bank fetch or read is due. Called by the scheduler."""
+	if not frappe.db.get_single_value("finAPI Settings", "auto_sync"):
+		return []
+
+	queued = []
+	for name in frappe.get_all(
+		"finAPI Bank Connection",
+		filters={"sync_enabled": 1, "finapi_connection_id": ["is", "set"]},
+		pluck="name",
+	):
+		if not any(_due(frappe.get_doc("finAPI Bank Connection", name))):
 			continue
-
-		if row.status == "Error" and int(row.get(AUTH_RETRY_FIELD) or 0) >= MAX_CONSECUTIVE_AUTH_ERRORS:
-			continue
-
-		# One broken connection must not stop the others.
-		try:
-			results.append(sync_connection(row.name, update_bank=update_bank))
-		except Exception:
-			frappe.log_error(
-				title=_("finAPI sync failed for {0}").format(row.name),
-				message=frappe.get_traceback(),
-			)
-	return results
+		# One job per connection: a slow bank must neither hold up the others nor be asked twice.
+		frappe.enqueue(
+			"erpnext_finapi.sync.run_due",
+			queue="long",
+			timeout=1500,
+			job_id=f"finapi-sync-{name}",
+			deduplicate=True,
+			connection=name,
+		)
+		queued.append(name)
+	return queued
 
 
-def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: dict | None = None) -> dict:
-	"""Run both stages for one connection and write a ``finAPI Sync Log``.
+def run_due(connection: str) -> dict | None:
+	"""Do what is due for one connection. Decided again here, because the job may have waited."""
+	doc = frappe.get_doc("finAPI Bank Connection", connection)
+	bank_fetch, read = _due(doc)
+	if not (bank_fetch or read):
+		return None
 
-	``psu_headers`` declares to the bank that a person triggered this run, which lifts
-	the PSD2 cap of 4 unattended updates per 24h. Scheduled runs must leave it unset.
+	if bank_fetch and _consent_expired(doc.consent_expiry):
+		doc.db_set(
+			{
+				"status": "Update Required",
+				"last_error": _("PSD2 consent has expired. Run 'Update connection' manually."),
+			},
+			update_modified=False,
+		)
+		monitoring.report_bank_fetch(doc, monitoring.tan_needed())
+		return None
+
+	if bank_fetch and _bank_fetches_today(doc) >= c.PSD2_UNATTENDED_UPDATES_PER_DAY:
+		# Only possible after the times were changed during the day.
+		bank_fetch = False
+		if not read:
+			return None
+
+	return sync_connection(connection, update_bank=bank_fetch, log_if_nothing_new=False)
+
+
+def _due(doc) -> tuple[bool, bool]:
+	"""Whether the bank fetch and whether the read of this connection is due now."""
+	now = now_datetime()
+	auth_failures = int(doc.get(AUTH_RETRY_FIELD) or 0)
+	if doc.status not in ("Connected", "Error"):
+		return False, False
+	if doc.status == "Error" and auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS:
+		return False, False
+
+	interval = int(doc.read_interval or DEFAULT_READ_INTERVAL)
+	last_read = get_datetime(doc.last_read) if doc.last_read else None
+
+	if doc.role != MASTER:
+		if auth_failures:
+			interval = max(interval, AUTH_RETRY_INTERVAL)
+		return False, schedule.read_due(interval, now, last_read)
+
+	bank_fetch = schedule.bank_fetch_due(
+		[row.fetch_time for row in doc.fetch_times],
+		now,
+		get_datetime(doc.last_bank_fetch) if doc.last_bank_fetch else None,
+		get_datetime(doc.schedule_changed_on) if doc.schedule_changed_on else None,
+	)
+	# A master in Error waits for its next bank fetch: only that shows whether the cause is gone.
+	return bank_fetch, doc.status == "Connected" and schedule.read_due(interval, now, last_read)
+
+
+def sync_connection(connection: str, *, update_bank: bool = False, log_if_nothing_new: bool = True) -> dict:
+	"""Read one connection from finAPI and write a ``finAPI Sync Log``.
+
+	``update_bank`` makes finAPI fetch from the bank first. Only the schedule passes it, and it
+	has no effect unless the connection is the master.
 	"""
 	doc = frappe.get_doc("finAPI Bank Connection", connection)
 	settings = frappe.get_single("finAPI Settings")
@@ -142,15 +215,31 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 	log = frappe.new_doc("finAPI Sync Log")
 	log.bank_connection = doc.name
 	log.sync_start = now_datetime()
+	is_master = doc.role == MASTER
+	update_bank = bool(update_bank and is_master and doc.finapi_connection_id)
+	stamps = {"last_read": log.sync_start}
+	if update_bank:
+		stamps["last_bank_fetch"] = log.sync_start
+	doc.db_set(stamps, update_modified=False)
+	if update_bank and not frappe.flags.in_test:
+		# A worker that dies during the download must not ask the bank again for the same time.
+		frappe.db.commit()  # nosemgrep
+
 	# Filled while the run goes on, so an aborted run still reports what it did.
 	counts = Counter()
+	problem = None
 
 	try:
 		client, token = get_user_session(doc.finapi_user)
 
 		updated = False
-		if update_bank and doc.finapi_connection_id:
-			updated = _update_bank_connection(doc, client=client, token=token, psu_headers=psu_headers)
+		if update_bank:
+			log.bank_fetch = 1
+			updated = _update_bank_connection(doc, client=client, token=token)
+		elif not is_master and doc.finapi_connection_id:
+			_refresh_consent_expiry(doc, client=client, token=token)
+		# On a master a mere read proves nothing about the bank access, so it clears no error.
+		conclusive = updated or not is_master
 
 		stale = _wait_for_download(doc, client=client, token=token) if updated else None
 
@@ -160,12 +249,12 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 			run_bank_transaction_rules()
 
 		# The cursor only moves when the data behind it is complete.
-		if not stale and not warning:
+		if not stale and not warning and (conclusive or not doc.last_error):
 			doc.db_set("last_sync", now_datetime(), update_modified=False)
-		if has_retry_column:
+		if has_retry_column and conclusive:
 			doc.db_set(AUTH_RETRY_FIELD, 0, update_modified=False)
 
-		if (updated and not _consent_expired(doc.consent_expiry)) or doc.status == "Error":
+		if conclusive and (doc.status == "Error" or not (is_master and _consent_expired(doc.consent_expiry))):
 			doc.db_set("status", "Connected", update_modified=False)
 
 		if doc.status == "Update Required":
@@ -173,30 +262,36 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 			log.status = "Partial"
 			log.error_message = doc.last_error or warning
+			problem = monitoring.tan_needed()
 		elif stale:
 			doc.db_set("last_error", stale, update_modified=False)
 			log.status = "Partial"
 			log.error_message = stale
+			problem = monitoring.not_up_to_date()
 		else:
-			doc.db_set("last_error", warning, update_modified=False)
+			if conclusive or warning:
+				doc.db_set("last_error", warning, update_modified=False)
 			log.status = "Success"
 			log.error_message = warning
 	except Exception as e:
 		message = str(e)[:1000]
 		log.status = "Error"
 		log.error_message = message
+		problem = monitoring.run_failed(e)
 		if doc.status == "Update Required":
+			problem = monitoring.tan_needed()
 			if not doc.last_error:
 				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 		else:
 			auth_failures = int(getattr(doc, AUTH_RETRY_FIELD, 0) or 0)
 			if _is_credential_error(e):
 				auth_failures += 1
+				problem = monitoring.login_rejected(paused=auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS)
 			last_error = message
 			if auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS:
 				pause_note = _(
 					"Scheduled sync paused after {0} consecutive authentication failures. "
-					"Fix the credentials or run 'Sync Now'."
+					"Fix the credentials and save the finAPI User or the bank connection."
 				).format(auth_failures)
 				last_error = f"{message}\n{pause_note}"[:1000]
 			updates: dict = {"status": "Error", "last_error": last_error}
@@ -210,7 +305,18 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 		for key in ("fetched", "created", "known", "unclear", "skipped"):
 			log.set(f"transactions_{key}", counts[key])
 		log.sync_end = now_datetime()
-		log.insert(ignore_permissions=True)
+		nothing_new = (
+			log.status == "Success"
+			and not log.bank_fetch
+			and not log.error_message
+			and not (counts["created"] or counts["unclear"])
+		)
+		# Reads run up to 96 times a day; "Last Read" on the connection shows that they do.
+		if log_if_nothing_new or not nothing_new:
+			log.insert(ignore_permissions=True)
+
+	if update_bank:
+		monitoring.report_bank_fetch(doc, problem)
 
 	return {
 		"connection": doc.name,
@@ -229,7 +335,18 @@ def sync_connection(connection: str, *, update_bank: bool = True, psu_headers: d
 # --------------------------------------------------------------------------- #
 
 
-def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None = None) -> bool:
+def _refresh_consent_expiry(doc, *, client, token: str) -> None:
+	"""The master renews the consent; a read-only connection learns the new date from finAPI."""
+	try:
+		payload = client.get_bank_connection(doc.finapi_connection_id, token=token)
+	except FinApiError:
+		return  # Only the date is missing; the transactions are read all the same.
+	expiry = explicit_consent_expiry(payload)
+	if expiry and expiry != doc.consent_expiry:
+		doc.db_set("consent_expiry", expiry, update_modified=False)
+
+
+def _update_bank_connection(doc, *, client, token: str) -> bool:
 	"""Trigger an unattended update. Returns whether fresh data was fetched.
 
 	Inside the 90-day consent window finAPI replays the stored secrets and no human is
@@ -242,7 +359,6 @@ def _update_bank_connection(doc, *, client, token: str, psu_headers: dict | None
 			token=token,
 			bank_connection_id=doc.finapi_connection_id,
 			interface=doc.interface or c.INTERFACE_XS2A,
-			psu_headers=psu_headers,
 		)
 		return True
 	except ScaChallengeRequired:
@@ -674,6 +790,8 @@ def check_consent_expiry() -> list[str]:
 	connections = frappe.get_all(
 		"finAPI Bank Connection",
 		filters={
+			# Only the master can renew the consent, so only there somebody has to act.
+			"role": MASTER,
 			"sync_enabled": 1,
 			"status": ["in", ["Connected", "Error", "Update Required"]],
 			"consent_expiry": ["<=", deadline],

@@ -34,9 +34,11 @@ frappe.ui.form.on("finAPI Bank Connection", {
 			frm.add_custom_button(__("Import Connection (SCA)"), () => start_sca(frm, "start_import"))
 				.addClass("btn-primary");
 		} else {
-			frm.add_custom_button(__("Update Connection (re-consent)"), () =>
-				start_sca(frm, "start_update")
-			);
+			if (frm.doc.role === "Master") {
+				frm.add_custom_button(__("Update Connection (re-consent)"), () =>
+					start_sca(frm, "start_update")
+				);
+			}
 			frm.add_custom_button(__("Refresh Accounts"), () => refresh_accounts(frm), __("Setup"));
 			frm.add_custom_button(
 				__("Re-add Removed Accounts"),
@@ -47,10 +49,23 @@ frappe.ui.form.on("finAPI Bank Connection", {
 					),
 				__("Setup")
 			);
-			frm.add_custom_button(__("Sync Now"), () => sync_now(frm)).addClass("btn-primary");
+			frm.add_custom_button(__("Read from finAPI"), () => read_now(frm)).addClass("btn-primary");
 		}
 
+		show_role_hint(frm);
 		show_consent_hint(frm);
+	},
+
+	role(frm) {
+		if (frm.doc.role !== "Master") return;
+
+		frappe.confirm(
+			__(
+				"Only <b>one installation</b> may be the Master for a bank. If this app or another system already fetches from this bank, set that one to read only first. Otherwise they use up each other's four fetches a day.<br><br>Make this connection the Master?"
+			),
+			() => {},
+			() => frm.set_value("role", "Read Only")
+		);
 	},
 });
 
@@ -412,17 +427,47 @@ function refresh_accounts(frm, include_removed = 0) {
 	});
 }
 
-function sync_now(frm) {
+function read_now(frm) {
 	frappe.call({
-		method: METHOD + "sync_now",
+		method: METHOD + "read_now",
 		args: { connection: frm.doc.name },
 		freeze: true,
 		callback: (r) => frappe.show_alert({ message: r.message, indicator: "blue" }),
 	});
 }
 
+function show_role_hint(frm) {
+	if (frm.doc.role !== "Master") {
+		if (!frm.doc.finapi_connection_id) return;
+		frm.set_intro(
+			__(
+				"This connection only reads what finAPI already holds. New transactions arrive only if a Master with the same finAPI User fetches them from the bank."
+			),
+			"blue"
+		);
+		return;
+	}
+
+	const others = (frm.doc.__onload && frm.doc.__onload.other_finapi_users) || [];
+	if (!others.length) return;
+
+	const names = others.map((user) =>
+		frappe.utils.escape_html(
+			user.used_by ? `${user.finapi_username} (${user.used_by})` : user.finapi_username
+		)
+	);
+	frm.set_intro(
+		__(
+			"Other finAPI Users of your contract have bank connections too: {0}. If one of them fetches from the same bank, the limit of four a day may be used up. Make sure that only one installation is the Master.",
+			[names.join(", ")]
+		),
+		"orange"
+	);
+}
+
 function show_consent_hint(frm) {
-	if (!frm.doc.consent_expiry) return;
+	// Renewing is up to the Master, and reading works without it.
+	if (!frm.doc.consent_expiry || frm.doc.role !== "Master") return;
 
 	const days = frappe.datetime.get_day_diff(frm.doc.consent_expiry, frappe.datetime.now_datetime());
 	if (days <= 0) {

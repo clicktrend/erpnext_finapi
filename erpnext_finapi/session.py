@@ -62,7 +62,7 @@ _OS_MARKERS = (
 def psu_headers() -> dict | None:
 	"""PSU metadata for the request currently being served — ``None`` in background jobs.
 
-	PSD2 caps *unattended* bank updates at 4 per 24h and connection, but leaves
+	PSD2 caps *unattended* bank updates at 4 per day, but leaves
 	user-triggered ones unlimited. The bank does not work out which is which: sending
 	these headers is the declaration that a person asked for it.
 

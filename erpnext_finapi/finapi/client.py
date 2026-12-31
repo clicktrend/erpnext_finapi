@@ -424,7 +424,7 @@ class FinApiClient:
 		bank does not detect whether a human triggered the call — it is declared, by
 		the presence of the PSU metadata headers (see :func:`psu_headers`). Send them
 		when a user is waiting for the result (unlimited), omit them in scheduled runs
-		(capped at 4 per 24h and connection). Sending them from a cron would be a lie
+		(capped at 4 per day). Sending them from a cron would be a lie
 		to the bank.
 
 		⚠️ The field is ``bankingInterface`` — same as the import. finAPI's prose docs

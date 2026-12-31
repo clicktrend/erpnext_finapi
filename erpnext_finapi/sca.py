@@ -72,8 +72,11 @@ def start(connection: str, login_credentials: list[dict], mode: str = "import") 
 
 	if mode == "import" and not doc.finapi_bank_id:
 		frappe.throw(_("Set the finAPI Bank ID first (use the bank search)."))
-	if mode == "update" and not doc.finapi_connection_id:
-		frappe.throw(_("This connection has not been imported yet."))
+	if mode == "update":
+		if not doc.finapi_connection_id:
+			frappe.throw(_("This connection has not been imported yet."))
+		if doc.role != "Master":
+			frappe.throw(_("Only the Master renews the consent. This connection is Read Only."))
 
 	session = {
 		"mode": mode,
@@ -216,6 +219,11 @@ def consent_expiry(payload: dict):
 	finAPI has used several shapes and ISO-8601 with an offset, so anything unparseable
 	falls back to the default rather than blowing up a finished authentication.
 	"""
+	return explicit_consent_expiry(payload) or add_days(now_datetime(), DEFAULT_CONSENT_DAYS)
+
+
+def explicit_consent_expiry(payload: dict):
+	"""The consent expiry finAPI states for a bank connection, or None."""
 	for interface in payload.get("interfaces") or []:
 		if not isinstance(interface, dict):
 			continue
@@ -229,8 +237,7 @@ def consent_expiry(payload: dict):
 			return get_datetime(str(expiry).replace("T", " ")[:19])
 		except Exception:
 			continue
-
-	return add_days(now_datetime(), DEFAULT_CONSENT_DAYS)
+	return None
 
 
 def map_accounts(doc, *, client, token: str, include_removed: bool = False) -> int:

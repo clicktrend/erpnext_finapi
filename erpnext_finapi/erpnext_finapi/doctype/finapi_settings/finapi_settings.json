@@ -130,7 +130,7 @@
    "fieldname": "auto_sync",
    "fieldtype": "Check",
    "label": "Enable Scheduled Sync",
-   "description": "Master switch. The scheduler runs 4×/day — PSD2 caps unattended bank updates at 4 per 24h."
+   "description": "Master switch for everything that runs by itself. When the bank is asked and how often finAPI is read is set on each Bank Connection."
   },
   {
    "default": "90",
@@ -182,7 +182,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-09-09 10:00:00.000000",
+ "modified": "2026-12-31 11:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI Settings",

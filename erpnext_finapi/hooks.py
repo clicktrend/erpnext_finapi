@@ -31,13 +31,12 @@ doc_events = {"Bank Transaction": {"on_trash": "erpnext_finapi.sync.forget_bank_
 # Pull new bank transactions from finAPI into native Bank Transaction records.
 # The tasks are safe no-ops until at least one connection is configured.
 #
-# ⚠️ The 4x/day cadence is a PSD2 constraint, not a preference: unattended (PSU-absent)
-# bank updates are capped at 4 per 24h and connection. Syncing more often makes the bank
-# reject stage one — see erpnext_finapi/sync.py.
+# This only looks what is due. The bank is asked at the times set on the bank connection, at
+# most four a day: that is a PSD2 limit, not a preference — see erpnext_finapi/sync.py.
 scheduler_events = {
 	"cron": {
-		"0 7,11,15,19 * * *": [
-			"erpnext_finapi.tasks.sync_all_bank_connections",
+		"*/5 * * * *": [
+			"erpnext_finapi.tasks.sync_due_connections",
 		],
 	},
 	"daily": [

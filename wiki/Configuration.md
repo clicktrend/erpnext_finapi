@@ -22,7 +22,7 @@ in `.env`, never in the repo.
 | **Sandbox Credentials** | Data Client ID/Secret + optional Admin Client ID/Secret for `sandbox.finapi.io` (free, for development). |
 | **Live Credentials** | The same four fields for `live.finapi.io` — your production contract. |
 | **Redirect URL** | WebForm 2.0 callback URL (must be whitelisted in the finAPI portal). |
-| **Enable Scheduled Sync** | Master switch for the 4×/day sync. Leave it off until your accounts are linked. |
+| **Enable Scheduled Sync** | Main switch for all scheduled runs, bank fetches and reads. Leave it off until your accounts are linked. |
 | **Initial Sync (days)** | How far back the first sync of each linked account reads (default 90). |
 | **Sync Overlap (days)** | Safety overlap re-read on every run (default 2). Duplicates are filtered by finAPI transaction id. |
 | **Consent Warning (days)** | How early to warn before the PSD2 consent expires (default 14). |
@@ -107,17 +107,43 @@ not an error.
 
 ## 4. Sync
 
-- **Scheduled:** `erpnext_finapi.tasks.sync_all_bank_connections` runs **4×/day** (`0 7,11,15,19`)
-  for every connection with *Include in Scheduled Sync*, provided *Enable Scheduled Sync* is on.
-  Connections in `Error` after transient outages (network, `5xx`, invalid replies) keep retrying on
+Two things happen separately: finAPI **fetches from the bank**, and ERPNext **reads from finAPI**.
+
+| Field on the connection | Meaning |
+|---|---|
+| **Role** | `Read Only` (default) never asks the bank. `Master` does, at the times below. Only **one installation** may be the Master for a bank; the others use the same finAPI User. |
+| **Bank Fetch Times** | Master only. One to four times a day, counted together for all connections to the same bank. The Master reads right after each fetch. |
+| **Read from finAPI Every (Minutes)** | How often to read what finAPI already holds. Does not count against the bank's limit. |
+| **Monitoring URL** | Master only, System Manager only, optional. See below. |
+
+- **Scheduled:** `erpnext_finapi.tasks.sync_due_connections` checks every 5 minutes what is due, for
+  every connection with *Include in Scheduled Sync*, provided *Enable Scheduled Sync* is on.
+  A Master in `Error` after transient outages (network, `5xx`, invalid replies) keeps retrying on
   schedule; rejected credentials pause after 4 consecutive attempts until credentials/settings are
-  saved or **Sync Now** succeeds; connections in `Update Required` wait for a person to renew consent.
-- **Manual:** **Sync Now** on the connection (queued in the background).
+  saved; connections in `Update Required` wait for a person to renew consent.
+- **Manual:** **Read from finAPI** on the connection (queued in the background). It never asks the bank:
+  a fetch by hand would use up one that is planned for later that day.
+- **Upgrade to 0.0.6:** connections that were syncing become Master with 7, 11, 15 and 19 o'clock.
+  If *Enable Scheduled Sync* was off, they become Read Only and nothing starts by itself.
 - The run waits until finAPI has finished the download. If it failed for a linked account, or takes
   too long, the log says **Partial** and names the reason; the next run tries again.
 - **Adjusting entries** that finAPI adds itself to make a balance add up are skipped and counted.
-- Each run writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
+- Each bank fetch, and each read that found something or failed, writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
   status / error). *Fetched* is the sum of the other three counts.
+
+### Alarm when the bank fetch fails
+
+Set **Monitoring URL** on the Master to a check of [Healthchecks.io](https://healthchecks.io) or any
+tool with the same format. After each bank fetch the app calls it:
+
+| Call | When |
+|---|---|
+| `<url>` | the bank delivered |
+| `<url>/fail`, reason as text | TAN needed, login rejected, an account without new data, any other failure |
+| no call | server down, scheduled sync off, or fetches paused — the monitor notices the silence |
+
+Let the check alarm after the **longest gap** between two *Bank Fetch Times* plus an hour (7, 11, 15 and
+19 o'clock: 13 hours). The reasons are fixed texts, without account names, bank messages or transactions.
 
 ### Transactions that are already on the account
 

@@ -12,16 +12,16 @@ import frappe
 from erpnext_finapi import sync
 
 
-def sync_all_bank_connections():
-	"""Two-stage sync of every enabled connection (scheduled 4x/day).
+def sync_due_connections():
+	"""Queue the bank connections whose bank fetch or read is due (every 5 minutes).
 
-	⚠️ Cadence is not cosmetic: PSD2 allows only 4 *unattended* bank updates per 24h and
-	per connection. Running this more often makes the bank start rejecting stage one.
+	The task itself asks nobody: the times and the interval are set on each connection.
 	"""
-	if not frappe.db.exists("DocType", "finAPI Bank Connection"):
+	# Between a code update and its migrate the schedule is unknown, so nothing may run.
+	if not frappe.db.exists("DocType", "finAPI Bank Fetch Time"):
 		return
 
-	return sync.sync_all_connections()
+	return sync.enqueue_due()
 
 
 def check_consent_expiry():
