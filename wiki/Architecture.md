@@ -73,10 +73,28 @@ while the account fills up. Stage 1 is what makes the feed live.
 
 Stage 1 normally runs *unattended* — finAPI replays the credentials stored at import time
 (`storeSecrets`). If the bank demands SCA anyway, the connection is flagged `Update Required` and a
-human runs **Update Connection**; the sync still reads whatever finAPI already has.
+human runs **Update Connection** on the Master; the sync still reads whatever finAPI already has.
 
-> **PSD2 caps unattended updates at 4 per 24h and connection.** The scheduler therefore runs
-> 4×/day (`0 7,11,15,19`). User-present updates (someone clicking a button) are not capped.
+> **PSD2 caps unattended updates at 4 per day.** finAPI's documentation confirms the number, but not
+> whether it counts per connection, account or user. The app therefore counts per bank, across all
+> its connections. Only renewing the consent, with a person at the TAN, is not capped.
+
+### Who runs which stage, and when
+
+The two stages have separate schedules, because only the first one is scarce.
+
+| | Stage 1: finAPI ← bank | Stage 2: ERPNext ← finAPI |
+|---|---|---|
+| **Master** | at its *Bank Fetch Times*, followed by stage 2 | every *n* minutes, and by button |
+| **Read Only** | never | every *n* minutes, and by button |
+
+- finAPI data belongs to a finAPI **user**. Installations that share the data must use the same user,
+  and exactly one of them may be the Master. The app cannot see other installations: it warns if the
+  contract has other users with bank connections, but does not block.
+- There is no button for stage 1. A fetch by hand would use up one that is planned for later that day.
+- `tasks.sync_due_connections` runs every 5 minutes, asks `finapi/schedule.py` what is due and queues one
+  job per connection. A bank fetch missed by more than an hour (server down) is skipped.
+- The time of a bank fetch is stored before the request goes out, so a crash never repeats it.
 
 ### After the read: ERPNext's own rules run
 

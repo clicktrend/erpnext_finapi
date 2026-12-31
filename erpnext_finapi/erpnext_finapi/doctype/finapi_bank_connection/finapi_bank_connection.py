@@ -6,12 +6,14 @@ import json
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import now_datetime
 
 from erpnext_finapi import sca as sca_flow
 from erpnext_finapi import sync as sync_engine
 from erpnext_finapi import user_sync
 from erpnext_finapi.finapi import constants as c
-from erpnext_finapi.session import get_user_session, psu_headers
+from erpnext_finapi.finapi.schedule import as_time
+from erpnext_finapi.session import get_user_session
 
 
 class finAPIBankConnection(Document):
@@ -20,6 +22,73 @@ class finAPIBankConnection(Document):
 	The SCA flows live in :mod:`erpnext_finapi.sca`, the transaction sync in
 	:mod:`erpnext_finapi.sync`. This controller only exposes them to the Desk.
 	"""
+
+	def onload(self):
+		if self.role == sync_engine.MASTER:
+			self.set_onload("other_finapi_users", self.other_finapi_users())
+
+	def validate(self):
+		self.role = self.role or sync_engine.READ_ONLY
+		if self.role == sync_engine.MASTER:
+			self.validate_fetch_times()
+		elif self.status == "Update Required":
+			# Renewing the consent is the master's task; reading works without it.
+			self.status = "Connected"
+			self.last_error = None
+
+		before = self.get_doc_before_save()
+		if not before or self.schedule_values() != before.schedule_values():
+			# Times that have already passed today start tomorrow, instead of fetching right away.
+			self.schedule_changed_on = now_datetime()
+
+	def schedule_values(self) -> tuple:
+		return self.role, sorted(as_time(row.fetch_time) for row in self.fetch_times if row.fetch_time)
+
+	def validate_fetch_times(self):
+		times = [as_time(row.fetch_time) for row in self.fetch_times if row.fetch_time]
+		if not times:
+			frappe.throw(_("Enter at least one Bank Fetch Time, or set the Role to Read Only."))
+		if len(set(times)) < len(times):
+			frappe.throw(_("Each Bank Fetch Time can only be entered once."))
+
+		key = sync_engine.bank_key(self)
+		others = [
+			row
+			for row in frappe.get_all(
+				"finAPI Bank Connection",
+				filters={"role": sync_engine.MASTER, "name": ["!=", self.name or ""]},
+				fields=["name", "connection_name", "finapi_user", "finapi_bank_id"],
+			)
+			if sync_engine.bank_key(row) == key
+		]
+		used = frappe.db.count("finAPI Bank Fetch Time", {"parent": ["in", [row.name for row in others]]})
+		limit = c.PSD2_UNATTENDED_UPDATES_PER_DAY
+		if len(times) + used <= limit:
+			return
+		message = _("A bank may be asked at most {0} times a day without a person present.").format(limit)
+		if used:
+			message += " " + _("{0} of them are already taken by {1}.").format(
+				used, ", ".join(frappe.bold(row.connection_name) for row in others)
+			)
+		frappe.throw(message, title=_("Too Many Bank Fetch Times"))
+
+	def other_finapi_users(self) -> list[dict]:
+		"""Users of the same contract that have a bank connection and belong to another system.
+
+		finAPI does not tell which bank it is nor whether that system fetches, so this can only
+		warn. As current as the last "Sync with finAPI" on the user list.
+		"""
+		return frappe.get_all(
+			"finAPI User",
+			filters={
+				"name": ["!=", self.finapi_user],
+				"environment": frappe.db.get_value("finAPI User", self.finapi_user, "environment"),
+				"setup_status": user_sync.EXTERNAL,
+				"remote_connection_count": [">", 0],
+			},
+			fields=["finapi_username", "used_by"],
+			order_by="finapi_username asc",
+		)
 
 	def on_update(self):
 		if frappe.db.has_column("finAPI Bank Connection", "consecutive_auth_errors") and getattr(
@@ -190,8 +259,8 @@ def refresh_accounts(connection: str, include_removed: int = 0) -> dict:
 
 
 @frappe.whitelist()
-def sync_now(connection: str, update_bank: int = 1) -> str:
-	"""Queue a sync. Stage one plus its settle wait is far too slow for a web request."""
+def read_now(connection: str) -> str:
+	"""Queue a read of what finAPI holds. Never asks the bank: its few fetches are planned."""
 	doc = frappe.get_doc("finAPI Bank Connection", connection)
 	doc.check_permission("write")
 
@@ -200,19 +269,12 @@ def sync_now(connection: str, update_bank: int = 1) -> str:
 		queue="long",
 		timeout=1500,
 		connection=connection,
-		update_bank=bool(int(update_bank)),
-		# Captured HERE, in the web request: the worker has no request to read it from,
-		# and this is what tells the bank a person asked — lifting the PSD2 cap of 4
-		# unattended updates per day that the scheduled runs have to live within.
-		psu_headers=psu_headers(),
 	)
-	return _("Sync queued — the result appears as a finAPI Sync Log when it finishes.")
+	return _("Queued — the result appears as a finAPI Sync Log when it finishes.")
 
 
 @frappe.whitelist()
-def sync_now_foreground(connection: str, update_bank: int = 1) -> dict:
+def read_now_foreground(connection: str) -> dict:
 	"""Synchronous variant for the console and tests (bypasses the worker)."""
 	frappe.get_doc("finAPI Bank Connection", connection).check_permission("write")
-	return sync_engine.sync_connection(
-		connection, update_bank=bool(int(update_bank)), psu_headers=psu_headers()
-	)
+	return sync_engine.sync_connection(connection)

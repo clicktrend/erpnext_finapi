@@ -108,8 +108,9 @@ MAX_PER_PAGE = 500
 # or the read stays frozen on the last snapshot. This cost the predecessor system
 # months of "0 imported, N skipped" — see client.update_bank_connection().
 #
-# PSD2 caps *unattended* (PSU-absent) updates at 4 per 24h per connection. User-present
-# updates (someone clicking a button) are not capped.
+# PSD2 caps *unattended* (PSU-absent) updates at 4 per day; the bank counts them. finAPI's
+# documentation does not say whether that is per connection, account or user. Updates with the
+# user present (renewing the consent) are not capped.
 PSD2_UNATTENDED_UPDATES_PER_DAY = 4
 
 # finAPI answers an update request before the download has finished. ``updateStatus`` of the

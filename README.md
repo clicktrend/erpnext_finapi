@@ -44,9 +44,13 @@ If you run ERPNext and already have (or want) a finAPI contract, this app connec
 - 🔌 **Bank connection import with SCA** — chipTAN / Strong Customer Authentication
   - **Direct multi-step** (`510` challenge–response driven by a Desk wizard) — *works*
   - **WebForm 2.0** (finAPI-hosted, PIN/TAN never touches your server) — *planned*
-- 🔄 **Scheduled transaction sync** → native `Bank Transaction` (deduplicated), 4×/day
+- 🔄 **Scheduled transaction sync** → native `Bank Transaction` (deduplicated)
+  - **the bank** is asked at times you choose, at most four a day (PSD2); **finAPI** is read as
+    often as you like, on an interval and by button
   - **two-stage**: it makes finAPI fetch from your bank first, waits for the result, then reads —
     a read-only sync silently freezes on the snapshot taken at import time
+- 👑 **Master and Read Only** — several installations can share one finAPI user: one fetches from the
+  bank, the others only read
 - 🪞 **No doubles with other sources** — what a statement file or import already brought in is
   recognised; doubtful cases wait for your decision
 - 🏦 Maps finAPI accounts to native ERPNext **Bank Account** (by IBAN or by hand)
@@ -82,7 +86,8 @@ bench --site your-site.local migrate
 4. Open **finAPI Bank Connection → New**, **Search Bank**, save, run **Import Connection (SCA)**.
    *(Already have connections at finAPI? Use **Discover Bank Connections** on the finAPI User instead.)*
 5. Point each finAPI account in the connection's account table at an ERPNext **Bank Account**.
-6. Run **Sync Now** (or enable the scheduler) → transactions appear as native **Bank Transaction**s.
+6. Set the connection's **Role** to `Master`, enter the **Bank Fetch Times** and turn on *Enable Scheduled Sync* in
+   finAPI Settings. **Read from finAPI** reads what is already there → transactions appear as native **Bank Transaction**s.
 7. Open the native **Bank Reconciliation Tool** and match them.
 
 See the [Wiki](wiki/Home.md) for the full setup, configuration, and architecture.

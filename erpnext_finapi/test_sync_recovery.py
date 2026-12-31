@@ -3,7 +3,7 @@
 
 """Scheduled sync error recovery, unattended retry cap, consent skip, and corrupt responses.
 
-Exercises the full path from ``tasks.sync_all_bank_connections`` through ``FinApiClient`` and
+Exercises the full path from ``sync.run_due`` through ``FinApiClient`` and
 ``requests`` against an in-process localhost HTTP server. All data is invented; no external
 network call is made.
 """
@@ -30,13 +30,23 @@ except ImportError:  # frappe < v16
 
 from erpnext_finapi import sync, tasks
 from erpnext_finapi.erpnext_finapi.doctype.finapi_bank_connection.finapi_bank_connection import (
-	sync_now_foreground,
+	read_now_foreground,
 )
 from erpnext_finapi.finapi import constants as c
 
 BANK = "_Test finAPI Recovery Bank"
 IBAN = "DE02120300000000202051"
 ids = itertools.count(810000)
+
+
+def _run_bank_fetches() -> list[dict]:
+	"""Every connection in the schedule, as if one of its bank fetch times had just come."""
+	with (
+		patch.object(sync.schedule, "bank_fetch_due", return_value=True),
+		patch.object(sync, "_bank_fetches_today", return_value=0),
+	):
+		names = frappe.get_all("finAPI Bank Connection", {"sync_enabled": 1}, pluck="name")
+		return [result for result in map(sync.run_due, names) if result]
 
 
 def _closed_local_url() -> str:
@@ -234,6 +244,8 @@ class TestSyncRecovery(IntegrationTestCase):
 			"finapi_connection_id": str(connection_id),
 			"status": "Connected",
 			"sync_enabled": 1,
+			"role": sync.MASTER,
+			"fetch_times": [{"fetch_time": "07:00:00"}],
 			"accounts": [{"finapi_account_id": str(account_id), "bank_account": bank_account}],
 			**overrides,
 		}
@@ -279,14 +291,14 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
 		with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
-			first = tasks.sync_all_bank_connections()
+			first = _run_bank_fetches()
 
 		self.assertEqual(len(first), 1)
 		self.assertEqual(first[0]["status"], "Error")
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(len(second), 1)
 		self.assertEqual(second[0]["status"], "Success")
 		self.assertEqual(second[0]["created"], 1)
@@ -302,12 +314,12 @@ class TestSyncRecovery(IntegrationTestCase):
 		]
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(first[0]["status"], "Error")
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(len(second), 1)
 		self.assertEqual(second[0]["status"], "Success")
 		self.assertEqual(second[0]["created"], 1)
@@ -322,12 +334,12 @@ class TestSyncRecovery(IntegrationTestCase):
 			(200, {"transactions": [self._tx(account_id)]}),
 		]
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(first[0]["status"], "Error")
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(len(second), 1)
 		self.assertEqual(second[0]["status"], "Success")
 		self.assertEqual(second[0]["created"], 1)
@@ -343,13 +355,13 @@ class TestSyncRecovery(IntegrationTestCase):
 		]
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(first[0]["status"], "Error")
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
 		self.assertIsNone(frappe.db.get_value("finAPI Bank Connection", connection, "last_sync"))
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(len(second), 1)
 		self.assertEqual(second[0]["status"], "Success")
 		self.assertEqual(second[0]["created"], 1)
@@ -365,7 +377,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		base = now_datetime()
 		for step in range(8):
 			with patch.object(sync, "now_datetime", return_value=add_days(base, step)):
-				tasks.sync_all_bank_connections()
+				_run_bank_fetches()
 
 		token_calls = [r for r in self.server.requests if r["path"] == c.EP_TOKEN]
 		self.assertEqual(len(token_calls), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
@@ -382,7 +394,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		base = now_datetime()
 		for step in range(8):
 			with patch.object(sync, "now_datetime", return_value=add_days(base, step)):
-				tasks.sync_all_bank_connections()
+				_run_bank_fetches()
 
 		update_calls = [r for r in self.server.requests if r["path"] == c.EP_BANK_CONNECTIONS_UPDATE]
 		self.assertEqual(len(update_calls), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
@@ -403,9 +415,9 @@ class TestSyncRecovery(IntegrationTestCase):
 			(200, {"transactions": [self._tx(account_id)]}),
 		]
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(first[0]["status"], "Error")
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(second[0]["status"], "Success")
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
 		self.assertEqual(len(self._bank_rows(bank_account)), 1)
@@ -414,10 +426,10 @@ class TestSyncRecovery(IntegrationTestCase):
 		connection, bank_account, account_id, username = self._make_connection()
 		self.server.routes[c.EP_TOKEN] = (401, {"errors": [{"message": "Bad credentials"}]})
 		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 1):
-			tasks.sync_all_bank_connections()
+			_run_bank_fetches()
 
 		self.server.clear_requests()
-		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(_run_bank_fetches(), [])
 		self.assertEqual(len(self.server.requests), 0)
 
 		user_doc = frappe.get_doc("finAPI User", username)
@@ -428,34 +440,30 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.routes[c.EP_TOKEN] = (200, {"access_token": "tok-fresh"})
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		resumed = tasks.sync_all_bank_connections()
+		resumed = _run_bank_fetches()
 		self.assertEqual(len(resumed), 1)
 		self.assertEqual(resumed[0]["status"], "Success")
 		self.assertEqual(resumed[0]["created"], 1)
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
 		self.assertEqual(len(self._bank_rows(bank_account)), 1)
 
-	def test_manual_sync_recovers_capped_connection(self):
+	def test_manual_read_does_not_hide_the_error_of_a_master(self):
 		connection, bank_account, account_id, _ = self._make_connection()
-		self.server.routes[c.EP_TOKEN] = (401, {"errors": [{"message": "Bad credentials"}]})
-		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 1):
-			tasks.sync_all_bank_connections()
-
-		self.server.routes[c.EP_TOKEN] = (200, {"access_token": "tok-manual"})
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (422, {"errors": [{"message": "PIN rejected"}]})
+		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY):
+			_run_bank_fetches()
+		self.server.clear_requests()
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		manual = sync.sync_connection(
-			connection, update_bank=True, psu_headers={"PSU-IP-Address": "203.0.113.9"}
-		)
+		manual = read_now_foreground(connection)
+
+		# What finAPI holds is read, but the rejected PIN is still a fact and stays capped.
 		self.assertEqual(manual["status"], "Success")
-		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Connected")
 		self.assertEqual(len(self._bank_rows(bank_account)), 1)
-
-		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		scheduled = tasks.sync_all_bank_connections()
-		self.assertEqual(len(scheduled), 1)
-		self.assertEqual(scheduled[0]["status"], "Success")
-		self.assertEqual(len(self._bank_rows(bank_account)), 2)
+		self.assertNotIn(c.EP_BANK_CONNECTIONS_UPDATE, [r["path"] for r in self.server.requests])
+		self.assertEqual(self._value(connection, "status"), "Error")
+		self.assertIn("PIN rejected", self._value(connection, "last_error"))
+		self.assertEqual(_run_bank_fetches(), [])
 
 	def test_existing_error_connection_in_stock_recovers(self):
 		connection, bank_account, account_id, _ = self._make_connection(
@@ -474,7 +482,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			).insert(ignore_permissions=True)
 
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0]["status"], "Success")
@@ -489,7 +497,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		connection, bank_account, _, _ = self._make_connection()
 		self.server.routes[c.EP_TRANSACTIONS] = (200, b"<html>502 Bad Gateway</html>")
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0]["status"], "Error")
 		self.assertTrue(results[0]["error"])
@@ -505,7 +513,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		connection, bank_account, _, _ = self._make_connection()
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"status": "maintenance"})
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0]["status"], "Error")
 		self.assertIn("transactions", results[0]["error"])
@@ -524,7 +532,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			{"transactions": [], "paging": {"page": 1, "perPage": 500, "pageCount": 0, "totalCount": 0}},
 		)
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0]["status"], "Success")
 		self.assertEqual(results[0]["fetched"], 0)
@@ -543,7 +551,7 @@ class TestSyncRecovery(IntegrationTestCase):
 	def test_update_required_connection_is_not_queried_at_night(self):
 		connection, _, _, _ = self._make_connection(status="Update Required")
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(results, [])
 		self.assertEqual(len(self.server.requests), 0)
 		self.assertEqual(len(self._logs(connection)), 0)
@@ -560,7 +568,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		)
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": []})
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(len(first), 1)
 		self.assertEqual(first[0]["status"], "Partial")
 		self.assertEqual(
@@ -568,7 +576,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		)
 
 		self.server.clear_requests()
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(second, [])
 		self.assertEqual(len(self.server.requests), 0)
 
@@ -577,7 +585,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			status="Connected", consent_expiry=add_days(now_datetime(), -1)
 		)
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(results, [])
 		self.assertEqual(len(self.server.requests), 0)
 		self.assertEqual(
@@ -615,7 +623,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			{"errors": [{"message": "Transactions backend down"}]},
 		)
 
-		first = tasks.sync_all_bank_connections()
+		first = _run_bank_fetches()
 		self.assertEqual(len(first), 1)
 		self.assertEqual(first[0]["status"], "Error")
 		self.assertIn("Transactions backend down", first[0]["error"])
@@ -633,16 +641,16 @@ class TestSyncRecovery(IntegrationTestCase):
 
 		self.server.clear_requests()
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		second = tasks.sync_all_bank_connections()
+		second = _run_bank_fetches()
 		self.assertEqual(second, [])
 		self.assertEqual(len(self.server.requests), 0)
 
-	def test_update_required_sync_now_401_stays_update_required(self):
+	def test_update_required_read_now_401_stays_update_required(self):
 		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
 		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
 		self.server.routes[c.EP_TOKEN] = (401, {"errors": [{"message": "Bad credentials"}]})
 
-		manual = sync_now_foreground(connection)
+		manual = read_now_foreground(connection)
 		self.assertEqual(manual["status"], "Error")
 		self.assertIn("Bad credentials", manual["error"])
 		self.assertEqual(
@@ -655,34 +663,10 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertIn("Bad credentials", log.error_message)
 
 		self.server.clear_requests()
-		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(_run_bank_fetches(), [])
 		self.assertEqual(len(self.server.requests), 0)
 
-	def test_update_required_sync_now_500_stays_update_required(self):
-		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
-		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
-		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
-			500,
-			{"errors": [{"message": "Bank update server error"}]},
-		)
-
-		manual = sync_now_foreground(connection)
-		self.assertEqual(manual["status"], "Error")
-		self.assertIn("Bank update server error", manual["error"])
-		self.assertEqual(
-			frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Update Required"
-		)
-		self.assertIn("TAN", frappe.db.get_value("finAPI Bank Connection", connection, "last_error") or "")
-
-		(log,) = self._logs(connection)
-		self.assertEqual(log.status, "Error")
-		self.assertIn("Bank update server error", log.error_message)
-
-		self.server.clear_requests()
-		self.assertEqual(tasks.sync_all_bank_connections(), [])
-		self.assertEqual(len(self.server.requests), 0)
-
-	def test_update_required_sync_now_transactions_500_stays_update_required(self):
+	def test_update_required_read_now_transactions_500_stays_update_required(self):
 		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
 		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
 		self.server.routes[c.EP_TRANSACTIONS] = (
@@ -690,7 +674,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			{"errors": [{"message": "Transactions read error"}]},
 		)
 
-		manual = sync_now_foreground(connection)
+		manual = read_now_foreground(connection)
 		self.assertEqual(manual["status"], "Error")
 		self.assertIn("Transactions read error", manual["error"])
 		self.assertEqual(
@@ -703,15 +687,15 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertIn("Transactions read error", log.error_message)
 
 		self.server.clear_requests()
-		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(_run_bank_fetches(), [])
 		self.assertEqual(len(self.server.requests), 0)
 
-	def test_update_required_sync_now_unreachable_stays_update_required(self):
+	def test_update_required_read_now_unreachable_stays_update_required(self):
 		tan_hint = "The bank requires strong authentication (TAN). Run 'Update connection' manually."
 		connection, _, _, _ = self._make_connection(status="Update Required", last_error=tan_hint)
 
 		with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
-			manual = sync_now_foreground(connection)
+			manual = read_now_foreground(connection)
 
 		self.assertEqual(manual["status"], "Error")
 		self.assertTrue(manual["error"])
@@ -724,7 +708,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertEqual(log.status, "Error")
 
 		self.server.clear_requests()
-		self.assertEqual(tasks.sync_all_bank_connections(), [])
+		self.assertEqual(_run_bank_fetches(), [])
 		self.assertEqual(len(self.server.requests), 0)
 
 	# -- 5. Extended outages (> 4 runs) & mixed auth/outage sequences ------- #
@@ -735,7 +719,7 @@ class TestSyncRecovery(IntegrationTestCase):
 
 		with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
 			for _ in range(6):
-				outage = tasks.sync_all_bank_connections()
+				outage = _run_bank_fetches()
 				self.assertEqual(len(outage), 1)
 				self.assertEqual(outage[0]["status"], "Error")
 
@@ -743,7 +727,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertEqual(frappe.db.get_value("finAPI Bank Connection", connection, "status"), "Error")
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
-		recovered = tasks.sync_all_bank_connections()
+		recovered = _run_bank_fetches()
 		self.assertEqual(len(recovered), 1)
 		self.assertEqual(recovered[0]["status"], "Success")
 		self.assertEqual(recovered[0]["created"], 1)
@@ -759,7 +743,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		)
 
 		for _ in range(6):
-			outage = tasks.sync_all_bank_connections()
+			outage = _run_bank_fetches()
 			self.assertEqual(len(outage), 1)
 			self.assertEqual(outage[0]["status"], "Error")
 
@@ -768,7 +752,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		recovered = tasks.sync_all_bank_connections()
+		recovered = _run_bank_fetches()
 		self.assertEqual(len(recovered), 1)
 		self.assertEqual(recovered[0]["status"], "Success")
 		self.assertEqual(recovered[0]["created"], 1)
@@ -781,7 +765,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.routes[c.EP_TRANSACTIONS] = (200, b"<html>502 Bad Gateway</html>")
 
 		for _ in range(6):
-			outage = tasks.sync_all_bank_connections()
+			outage = _run_bank_fetches()
 			self.assertEqual(len(outage), 1)
 			self.assertEqual(outage[0]["status"], "Error")
 
@@ -790,7 +774,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertEqual(len(self._bank_rows(bank_account)), 0)
 
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		recovered = tasks.sync_all_bank_connections()
+		recovered = _run_bank_fetches()
 		self.assertEqual(len(recovered), 1)
 		self.assertEqual(recovered[0]["status"], "Success")
 		self.assertEqual(recovered[0]["created"], 1)
@@ -810,12 +794,12 @@ class TestSyncRecovery(IntegrationTestCase):
 		)
 
 		for _ in range(5):
-			res = tasks.sync_all_bank_connections()
+			res = _run_bank_fetches()
 			self.assertEqual(len(res), 1)
 			self.assertEqual(res[0]["status"], "Error")
 
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
-		recovered = tasks.sync_all_bank_connections()
+		recovered = _run_bank_fetches()
 		self.assertEqual(len(recovered), 1)
 		self.assertEqual(recovered[0]["status"], "Success")
 		self.assertEqual(recovered[0]["created"], 1)
@@ -837,15 +821,15 @@ class TestSyncRecovery(IntegrationTestCase):
 					return 401, {"errors": [{"message": "Bad credentials"}]}
 
 				self.server.routes[c.EP_TOKEN] = reject_token
-				return tasks.sync_all_bank_connections()
+				return _run_bank_fetches()
 			if kind == "503":
 				self.server.routes[c.EP_TOKEN] = (503, {"errors": [{"message": "Gateway unavailable"}]})
-				return tasks.sync_all_bank_connections()
+				return _run_bank_fetches()
 			if kind == "corrupt":
 				self.server.routes[c.EP_TRANSACTIONS] = (200, b"<html>truncated</html>")
-				return tasks.sync_all_bank_connections()
+				return _run_bank_fetches()
 			with patch.dict(c.API_HOSTS, {c.SANDBOX: _closed_local_url()}):
-				return tasks.sync_all_bank_connections()
+				return _run_bank_fetches()
 
 		for kind in ("401", "503", "401", "unreachable", "401", "corrupt", "401"):
 			res = schedule_step(kind)
@@ -878,7 +862,7 @@ class TestSyncRecovery(IntegrationTestCase):
 					503,
 					{"errors": [{"message": "Bank connector down"}]},
 				)
-			res = tasks.sync_all_bank_connections()
+			res = _run_bank_fetches()
 			self.assertEqual(len(res), 1)
 			self.assertEqual(res[0]["status"], "Error")
 
@@ -888,7 +872,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.clear_requests()
 		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = reject_pin
 		for _ in range(4):
-			self.assertEqual(tasks.sync_all_bank_connections(), [])
+			self.assertEqual(_run_bank_fetches(), [])
 		self.assertEqual(pin_rejections, c.PSD2_UNATTENDED_UPDATES_PER_DAY)
 		self.assertEqual(len(self.server.requests), 0)
 
@@ -907,7 +891,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			)
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		results = tasks.sync_all_bank_connections()
+		results = _run_bank_fetches()
 		self.assertEqual(len(results), 1)
 		self.assertEqual(results[0]["status"], "Success")
 		self.assertEqual(results[0]["created"], 1)
@@ -963,7 +947,7 @@ class TestSyncRecovery(IntegrationTestCase):
 				pending_at_finapi.append((tx, amount))
 
 			if consecutive_errors >= c.PSD2_UNATTENDED_UPDATES_PER_DAY:
-				results = tasks.sync_all_bank_connections()
+				results = _run_bank_fetches()
 				self.assertEqual(results, [])
 				self.assertEqual(len(self.server.requests), 0)
 				continue
@@ -973,7 +957,7 @@ class TestSyncRecovery(IntegrationTestCase):
 					200,
 					{"transactions": [item[0] for item in pending_at_finapi]},
 				)
-				results = tasks.sync_all_bank_connections()
+				results = _run_bank_fetches()
 				self.assertEqual(len(results), 1)
 				self.assertEqual(results[0]["status"], "Success")
 				for tx, amount in pending_at_finapi:
@@ -990,7 +974,7 @@ class TestSyncRecovery(IntegrationTestCase):
 				elif step == "corrupt_json":
 					self.server.routes[c.EP_TRANSACTIONS] = (200, {"unexpected": True})
 
-				results = tasks.sync_all_bank_connections()
+				results = _run_bank_fetches()
 				self.assertEqual(len(results), 1)
 				self.assertEqual(results[0]["status"], "Error")
 				if step == "err_401":
@@ -1039,7 +1023,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.routes[path] = [(200, {"updateStatus": "IN_PROGRESS"})] * 2 + [ready]
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		(result,) = tasks.sync_all_bank_connections()
+		(result,) = _run_bank_fetches()
 
 		self.assertEqual(result["status"], "Success")
 		paths = [r["path"] for r in self.server.requests]
@@ -1053,7 +1037,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.server.routes[path] = (200, {"updateStatus": "IN_PROGRESS"})
 
 		with patch.object(c, "DOWNLOAD_TIMEOUT_SECONDS", 0):
-			(result,) = tasks.sync_all_bank_connections()
+			(result,) = _run_bank_fetches()
 
 		self.assertEqual(result["status"], "Partial")
 		self.assertIsNone(self._value(connection, "last_sync"))
@@ -1063,7 +1047,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self._finapi_state(connection, account_id, account_status="DOWNLOAD_FAILED")
 		self.server.routes[c.EP_TRANSACTIONS] = (200, {"transactions": [self._tx(account_id)]})
 
-		(result,) = tasks.sync_all_bank_connections()
+		(result,) = _run_bank_fetches()
 
 		self.assertEqual(result["status"], "Partial")
 		self.assertIn(bank_account, result["error"])
@@ -1073,7 +1057,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		self.assertIn(bank_account, self._value(connection, "last_error"))
 
 		self._finapi_state(connection, account_id)
-		(result,) = tasks.sync_all_bank_connections()
+		(result,) = _run_bank_fetches()
 		self.assertEqual(result["status"], "Success")
 		self.assertIsNone(self._value(connection, "last_error"))
 		self.assertIsNotNone(self._value(connection, "last_sync"))
@@ -1082,14 +1066,14 @@ class TestSyncRecovery(IntegrationTestCase):
 	def test_failed_download_of_an_unlinked_account_does_not_matter(self):
 		connection, _, _, _ = self._make_connection()
 		self._finapi_state(connection, next(ids), account_status="DOWNLOAD_FAILED")
-		(result,) = tasks.sync_all_bank_connections()
+		(result,) = _run_bank_fetches()
 		self.assertEqual(result["status"], "Success")
 
 	def test_login_rejected_during_the_download_is_capped(self):
 		connection, _, account_id, _ = self._make_connection()
 		self._finapi_state(connection, account_id, result="BANK_SERVER_REJECTION")
 		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 3):
-			tasks.sync_all_bank_connections()
+			_run_bank_fetches()
 		updates = [r for r in self.server.requests if r["path"] == c.EP_BANK_CONNECTIONS_UPDATE]
 		self.assertEqual(len(updates), c.PSD2_UNATTENDED_UPDATES_PER_DAY)
 		self.assertEqual(self._value(connection, "status"), "Error")
@@ -1098,7 +1082,7 @@ class TestSyncRecovery(IntegrationTestCase):
 		connection, _, account_id, _ = self._make_connection()
 		self._finapi_state(connection, account_id, result="INTERNAL_SERVER_ERROR")
 		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY + 2):
-			(result,) = tasks.sync_all_bank_connections()
+			(result,) = _run_bank_fetches()
 			self.assertEqual(result["status"], "Error")
 		self.assertIsNone(self._value(connection, "last_sync"))
 
@@ -1113,23 +1097,23 @@ class TestSyncRecovery(IntegrationTestCase):
 		connection, bank_account, account_id, _ = self._make_connection()
 		doc = frappe.get_doc("finAPI Bank Connection", connection)
 		doc.accounts[0].db_set("bank_account", None)
-		tasks.sync_all_bank_connections()
+		_run_bank_fetches()
 		self.assertIsNone(self._value(connection, "last_sync"))
 
 		doc.accounts[0].db_set("bank_account", bank_account)
-		tasks.sync_all_bank_connections()
+		_run_bank_fetches()
 		self.assertEqual(self._windows()[str(account_id)], str(add_days(today(), -90)))
 
 	def test_an_account_linked_later_is_read_from_the_start(self):
 		connection, _, account_id, _ = self._make_connection()
 		_, later_account, later_id, _ = self._make_connection(sync_enabled=0)
-		tasks.sync_all_bank_connections()
+		_run_bank_fetches()
 
 		doc = frappe.get_doc("finAPI Bank Connection", connection)
 		doc.append("accounts", {"finapi_account_id": str(later_id), "bank_account": later_account})
 		doc.save(ignore_permissions=True)
 		self.server.clear_requests()
-		tasks.sync_all_bank_connections()
+		_run_bank_fetches()
 
 		windows = self._windows()
 		self.assertEqual(windows[str(later_id)], str(add_days(today(), -90)))
@@ -1143,7 +1127,7 @@ class TestSyncRecovery(IntegrationTestCase):
 			200,
 			{"transactions": [self._tx(account_id), self._tx(account_id, 12.0, isAdjustingEntry=True)]},
 		)
-		(result,) = tasks.sync_all_bank_connections()
+		(result,) = _run_bank_fetches()
 		self.assertEqual((result["fetched"], result["created"], result["skipped"]), (2, 1, 1))
 		self.assertEqual(len(self._bank_rows(bank_account)), 1)
 		self.assertEqual(

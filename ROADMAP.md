@@ -31,7 +31,8 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
   (`finAPI Transaction Match` for the doubtful ones)
 - ✅ **Two-stage sync** — `update_bank_connection` (finAPI ← bank) *then* read; reading alone
   freezes the feed on the import-time snapshot
-- ✅ Manual **Sync Now**; `last_sync` cursor (`minImportDate` + overlap),
+- ✅ **Master / Read Only** per connection, selectable bank fetch times, separate read interval
+- ✅ Manual **Read from finAPI**; `last_sync` cursor (`minImportDate` + overlap),
   native `Bank Account.last_integration_date`
 - ✅ SCA re-consent: watchdog task, `Update Required` status, **Update Connection** flow
 - ✅ Verified against a real live mandator: connection adopted, accounts mapped, real

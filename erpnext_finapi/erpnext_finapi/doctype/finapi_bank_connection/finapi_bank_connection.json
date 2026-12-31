@@ -24,6 +24,14 @@
   "last_sync",
   "last_error",
   "consecutive_auth_errors",
+  "section_schedule",
+  "role",
+  "fetch_times",
+  "column_break_schedule",
+  "read_interval",
+  "last_bank_fetch",
+  "last_read",
+  "schedule_changed_on",
   "section_accounts",
   "accounts",
   "known_account_ids"
@@ -125,7 +133,8 @@
    "fieldname": "last_sync",
    "fieldtype": "Datetime",
    "label": "Last Sync",
-   "read_only": 1
+   "read_only": 1,
+   "description": "Everything finAPI had up to here has been read."
   },
   {
    "fieldname": "last_error",
@@ -139,6 +148,65 @@
    "fieldname": "consecutive_auth_errors",
    "fieldtype": "Int",
    "label": "Consecutive Auth Failures",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_schedule",
+   "fieldtype": "Section Break",
+   "label": "Schedule"
+  },
+  {
+   "default": "Read Only",
+   "fieldname": "role",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Role",
+   "options": "Read Only\nMaster",
+   "reqd": 1,
+   "description": "The Master makes finAPI fetch from the bank. Only one installation may do that for a bank; all others stay on Read Only and use the same finAPI User as the Master."
+  },
+  {
+   "depends_on": "eval:doc.role=='Master'",
+   "mandatory_depends_on": "eval:doc.role=='Master'",
+   "fieldname": "fetch_times",
+   "fieldtype": "Table",
+   "label": "Bank Fetch Times",
+   "options": "finAPI Bank Fetch Time",
+   "description": "finAPI fetches from the bank at these times only, at most four a day for each bank."
+  },
+  {
+   "fieldname": "column_break_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "60",
+   "fieldname": "read_interval",
+   "fieldtype": "Select",
+   "label": "Read from finAPI Every (Minutes)",
+   "options": "15\n30\n60\n120\n240",
+   "description": "Reading what finAPI already holds does not count against the bank's limit."
+  },
+  {
+   "fieldname": "last_bank_fetch",
+   "fieldtype": "Datetime",
+   "label": "Last Bank Fetch",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.last_bank_fetch"
+  },
+  {
+   "fieldname": "last_read",
+   "fieldtype": "Datetime",
+   "label": "Last Read",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "schedule_changed_on",
+   "fieldtype": "Datetime",
+   "hidden": 1,
+   "label": "Schedule Changed On",
+   "no_copy": 1,
    "read_only": 1
   },
   {
@@ -163,7 +231,7 @@
   }
  ],
  "links": [],
- "modified": "2026-09-09 10:00:00.000000",
+ "modified": "2026-12-31 11:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI Bank Connection",
