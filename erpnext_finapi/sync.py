@@ -35,6 +35,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt, get_datetime, getdate, now_datetime, today
 
+from erpnext_finapi import monitoring
 from erpnext_finapi.finapi import constants as c
 from erpnext_finapi.finapi import matching, schedule
 from erpnext_finapi.finapi.exceptions import FinApiError, ScaChallengeRequired
@@ -162,6 +163,7 @@ def run_due(connection: str) -> dict | None:
 			},
 			update_modified=False,
 		)
+		monitoring.report_bank_fetch(doc, monitoring.tan_needed())
 		return None
 
 	if bank_fetch and _bank_fetches_today(doc) >= c.PSD2_UNATTENDED_UPDATES_PER_DAY:
@@ -225,6 +227,7 @@ def sync_connection(connection: str, *, update_bank: bool = False, log_if_nothin
 
 	# Filled while the run goes on, so an aborted run still reports what it did.
 	counts = Counter()
+	problem = None
 
 	try:
 		client, token = get_user_session(doc.finapi_user)
@@ -259,10 +262,12 @@ def sync_connection(connection: str, *, update_bank: bool = False, log_if_nothin
 				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 			log.status = "Partial"
 			log.error_message = doc.last_error or warning
+			problem = monitoring.tan_needed()
 		elif stale:
 			doc.db_set("last_error", stale, update_modified=False)
 			log.status = "Partial"
 			log.error_message = stale
+			problem = monitoring.not_up_to_date()
 		else:
 			if conclusive or warning:
 				doc.db_set("last_error", warning, update_modified=False)
@@ -272,13 +277,16 @@ def sync_connection(connection: str, *, update_bank: bool = False, log_if_nothin
 		message = str(e)[:1000]
 		log.status = "Error"
 		log.error_message = message
+		problem = monitoring.run_failed(e)
 		if doc.status == "Update Required":
+			problem = monitoring.tan_needed()
 			if not doc.last_error:
 				doc.db_set("last_error", _update_required_hint(doc), update_modified=False)
 		else:
 			auth_failures = int(getattr(doc, AUTH_RETRY_FIELD, 0) or 0)
 			if _is_credential_error(e):
 				auth_failures += 1
+				problem = monitoring.login_rejected(paused=auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS)
 			last_error = message
 			if auth_failures >= MAX_CONSECUTIVE_AUTH_ERRORS:
 				pause_note = _(
@@ -306,6 +314,9 @@ def sync_connection(connection: str, *, update_bank: bool = False, log_if_nothin
 		# Reads run up to 96 times a day; "Last Read" on the connection shows that they do.
 		if log_if_nothing_new or not nothing_new:
 			log.insert(ignore_permissions=True)
+
+	if update_bank:
+		monitoring.report_bank_fetch(doc, problem)
 
 	return {
 		"connection": doc.name,

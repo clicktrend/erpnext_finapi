@@ -114,6 +114,7 @@ Two things happen separately: finAPI **fetches from the bank**, and ERPNext **re
 | **Role** | `Read Only` (default) never asks the bank. `Master` does, at the times below. Only **one installation** may be the Master for a bank; the others use the same finAPI User. |
 | **Bank Fetch Times** | Master only. One to four times a day, counted together for all connections to the same bank. The Master reads right after each fetch. |
 | **Read from finAPI Every (Minutes)** | How often to read what finAPI already holds. Does not count against the bank's limit. |
+| **Monitoring URL** | Master only, System Manager only, optional. See below. |
 
 - **Scheduled:** `erpnext_finapi.tasks.sync_due_connections` checks every 5 minutes what is due, for
   every connection with *Include in Scheduled Sync*, provided *Enable Scheduled Sync* is on.
@@ -129,6 +130,20 @@ Two things happen separately: finAPI **fetches from the bank**, and ERPNext **re
 - **Adjusting entries** that finAPI adds itself to make a balance add up are skipped and counted.
 - Each bank fetch, and each read that found something or failed, writes a **finAPI Sync Log** (fetched / created / already known / waiting for a decision /
   status / error). *Fetched* is the sum of the other three counts.
+
+### Alarm when the bank fetch fails
+
+Set **Monitoring URL** on the Master to a check of [Healthchecks.io](https://healthchecks.io) or any
+tool with the same format. After each bank fetch the app calls it:
+
+| Call | When |
+|---|---|
+| `<url>` | the bank delivered |
+| `<url>/fail`, reason as text | TAN needed, login rejected, an account without new data, any other failure |
+| no call | server down, scheduled sync off, or fetches paused — the monitor notices the silence |
+
+Let the check alarm after the **longest gap** between two *Bank Fetch Times* plus an hour (7, 11, 15 and
+19 o'clock: 13 hours). The reasons are fixed texts, without account names, bank messages or transactions.
 
 ### Transactions that are already on the account
 

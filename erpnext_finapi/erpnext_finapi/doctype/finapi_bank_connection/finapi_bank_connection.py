@@ -29,6 +29,9 @@ class finAPIBankConnection(Document):
 
 	def validate(self):
 		self.role = self.role or sync_engine.READ_ONLY
+		self.monitoring_url = (self.monitoring_url or "").strip() or None
+		if self.monitoring_url and not self.monitoring_url.startswith(("http://", "https://")):
+			frappe.throw(_("The Monitoring URL must start with http:// or https://."))
 		if self.role == sync_engine.MASTER:
 			self.validate_fetch_times()
 		elif self.status == "Update Required":

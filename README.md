@@ -55,6 +55,7 @@ If you run ERPNext and already have (or want) a finAPI contract, this app connec
   recognised; doubtful cases wait for your decision
 - 🏦 Maps finAPI accounts to native ERPNext **Bank Account** (by IBAN or by hand)
 - 🔎 **Discovers connections** your finAPI user already has — no second SCA consent
+- 🚨 **Outside alarm** — reports each bank fetch to Healthchecks.io or a compatible monitor
 - ⏰ **Consent watchdog** — warns before PSD2 consent lapses instead of failing silently
 - 🔐 Credentials in **encrypted** DocType fields (never in the repo, never in `.env`)
 - 🧭 Own **Desk app tile + workspace** (`/app/finapi`), visible to System Manager / Accounts Manager

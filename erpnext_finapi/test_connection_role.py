@@ -17,7 +17,7 @@ from erpnext_finapi.erpnext_finapi.doctype.finapi_bank_connection.finapi_bank_co
 from erpnext_finapi.finapi import constants as c
 from erpnext_finapi.patches.v0_0_6 import set_connection_role
 from erpnext_finapi.test_sync_recovery import TestSyncRecovery as _Recovery
-from erpnext_finapi.test_sync_recovery import _run_bank_fetches
+from erpnext_finapi.test_sync_recovery import _closed_local_url, _run_bank_fetches
 
 DAY = "2026-12-31"
 
@@ -231,6 +231,86 @@ class TestConnectionRole(ConnectionRoleCase):
 
 		frappe.db.set_single_value("finAPI Settings", "auto_sync", 0)
 		self.assertEqual(sync.enqueue_due(), [])
+
+	# -- The outside monitor ------------------------------------------------------- #
+
+	def _monitored(self, **values):
+		connection, _, account_id, _ = self._make_connection(
+			monitoring_url=f"{self.server.base_url}/p/bank/", **values
+		)
+		self.server.routes["/p/bank"] = self.server.routes["/p/bank/fail"] = (200, {})
+		return connection, account_id
+
+	def _calls(self):
+		"""``(path, body)`` of the calls to the monitor since the last look."""
+		calls = [(r["path"], r["body"]) for r in self.server.requests if r["path"].startswith("/p/")]
+		self.server.clear_requests()
+		return calls
+
+	def _one_failure(self) -> str:
+		((path, body),) = self._calls()
+		self.assertEqual(path, "/p/bank/fail")
+		return body
+
+	def test_a_good_bank_fetch_is_reported_and_a_read_is_not(self):
+		connection, _ = self._monitored()
+		_run_bank_fetches()
+		self.assertEqual(self._calls(), [("/p/bank", "OK")])
+		read_now_foreground(connection)
+		self.assertEqual(self._calls(), [])
+
+	def test_a_tan_is_reported(self):
+		self._monitored()
+		self.server.routes[c.EP_BANK_CONNECTIONS_UPDATE] = (
+			510,
+			{"errors": [{"multiStepAuthentication": {"hash": "x", "status": "CHALLENGE_RESPONSE_REQUIRED"}}]},
+		)
+		_run_bank_fetches()
+		self.assertIn("TAN", self._one_failure())
+
+	def test_an_expired_consent_is_reported_once(self):
+		self._monitored(consent_expiry=add_days(sync.now_datetime(), -1))
+		_run_bank_fetches()
+		self.assertIn("TAN", self._one_failure())
+		_run_bank_fetches()
+		self.assertEqual(self._calls(), [])
+
+	def test_a_rejected_login_is_reported_with_the_pause(self):
+		self._monitored()
+		self.server.routes[c.EP_TOKEN] = (401, {"errors": [{"message": "Bad credentials"}]})
+		bodies = []
+		for _ in range(c.PSD2_UNATTENDED_UPDATES_PER_DAY):
+			_run_bank_fetches()
+			bodies.append(self._one_failure())
+		self.assertNotIn("No further bank fetches", bodies[0])
+		self.assertIn("No further bank fetches", bodies[-1])
+
+	def test_an_account_without_new_data_is_reported(self):
+		connection, account_id = self._monitored()
+		self._finapi_state(connection, account_id, account_status="DOWNLOAD_FAILED")
+		_run_bank_fetches()
+		self.assertIn("did not deliver", self._one_failure())
+
+	def test_the_monitor_gets_no_text_from_the_bank(self):
+		self._monitored()
+		self.server.routes[c.EP_TRANSACTIONS] = (500, {"errors": [{"message": "Jane Doe DE02120300"}]})
+		_run_bank_fetches()
+		body = self._one_failure()
+		self.assertNotIn("Jane", body)
+		self.assertIn("FinApi", body)
+
+	def test_a_dead_monitor_does_not_disturb_the_sync(self):
+		connection, _ = self._monitored()
+		self.server.routes["/p/bank"] = (500, {})
+		(result,) = _run_bank_fetches()
+		self.assertEqual(result["status"], "Success")
+		frappe.db.set_value("finAPI Bank Connection", connection, "monitoring_url", _closed_local_url())
+		(result,) = _run_bank_fetches()
+		self.assertEqual(result["status"], "Success")
+
+	def test_the_monitoring_url_must_be_a_web_address(self):
+		with self.assertRaises(frappe.ValidationError):
+			self._make_connection(monitoring_url="file:///etc/passwd")
 
 	# -- The warning ----------------------------------------------------------------- #
 

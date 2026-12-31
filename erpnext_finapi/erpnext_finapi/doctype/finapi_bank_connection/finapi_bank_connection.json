@@ -29,6 +29,7 @@
   "fetch_times",
   "column_break_schedule",
   "read_interval",
+  "monitoring_url",
   "last_bank_fetch",
   "last_read",
   "schedule_changed_on",
@@ -187,6 +188,16 @@
    "description": "Reading what finAPI already holds does not count against the bank's limit."
   },
   {
+   "depends_on": "eval:doc.role=='Master'",
+   "fieldname": "monitoring_url",
+   "fieldtype": "Data",
+   "label": "Monitoring URL",
+   "length": 500,
+   "no_copy": 1,
+   "permlevel": 1,
+   "description": "Optional. Called after each bank fetch, with /fail added if it did not work (Healthchecks format). The monitor should alarm if no call arrives for longer than the longest gap between two Bank Fetch Times."
+  },
+  {
    "fieldname": "last_bank_fetch",
    "fieldtype": "Datetime",
    "label": "Last Bank Fetch",
@@ -231,7 +242,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-31 11:00:00.000000",
+ "modified": "2026-12-31 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "ERPNext finAPI",
  "name": "finAPI Bank Connection",
@@ -255,6 +266,12 @@
    "read": 1,
    "role": "Accounts Manager",
    "share": 1,
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager",
    "write": 1
   }
  ],
